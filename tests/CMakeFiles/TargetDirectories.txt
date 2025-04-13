@@ -1,0 +1,2 @@
+/Users/soro/code/cpp/bring/tests/CMakeFiles/edit_cache.dir
+/Users/soro/code/cpp/bring/tests/CMakeFiles/rebuild_cache.dir

@@ -1,4 +1,13 @@
+#include <array>
+#include <atomic>
+#include <bit>
 #include <cstddef>
+#include <cstring>
+#include <memory>
+#include <new>
+#include <optional>
+#include <type_traits>
+#include <utility>
 
 #if defined(__cpp_lib_hardware_interference_size)
 static constexpr size_t dest_int_s = std::hardware_destructive_interference_size;
@@ -93,21 +102,12 @@ template <standard_layout T, uint32_t QueueSize, uint8_t NumSegments> struct Bro
     BroadcastQueue &operator=(const BroadcastQueue &) = delete;
     BroadcastQueue &operator=(BroadcastQueue &&) = delete;
 
-    Subscriber subscribe() noexcept
-    {
-        const auto current_metadata = join_metadata.load(std::memory_order_acquire);
-        const uint8_t current_generation = extract_writer_generation(current_metadata);
-        const uint8_t current_segment = extract_current_segment(current_metadata);
-        // If the writer were able to lap the entire queue between the fetch above and this update,
-        // it could stall out the reader for one entire lap. Practically, that is impossible.
-        segment_metadata[current_segment].reader_count.fetch_add(1, std::memory_order_release);
-        auto read_position = static_cast<uint32_t>(current_segment) * segment_size;
-        return {read_position, current_generation};
-    }
-
+    friend class Subscriber;
+    friend class WriteGuard;
     class Subscriber
     {
       private:
+        BroadcastQueue *queue;
         uint32_t read_position;
         uint32_t next_segment_boundary;
         uint8_t read_generation;
@@ -121,10 +121,10 @@ template <standard_layout T, uint32_t QueueSize, uint8_t NumSegments> struct Bro
         ~Subscriber()
         {
             const uint8_t current_segment = position_to_segment(read_position);
-            segment_metadata[current_segment].reader_count.fetch_sub(1, std::memory_order_release);
+            queue->segment_metadata[current_segment].reader_count.fetch_sub(1, std::memory_order_release);
         }
 
-        Subscriber(const &Subscriber) = delete;
+        Subscriber(const Subscriber &) = delete;
         Subscriber(Subscriber &&) = delete;
         Subscriber &operator=(const Subscriber &) = delete;
         Subscriber &operator=(Subscriber &&) = delete;
@@ -135,8 +135,8 @@ template <standard_layout T, uint32_t QueueSize, uint8_t NumSegments> struct Bro
             {
                 const uint8_t current_segment = position_to_segment(read_position);
                 const uint8_t previous_segment = position_to_segment(read_position - 1);
-                segment_metadata[current_segment].reader_count.fetch_add(1, std::memory_order_release);
-                segment_metadata[previous_segment].reader_count.fetch_sub(1, std::memory_order_release);
+                queue->segment_metadata[current_segment].reader_count.fetch_add(1, std::memory_order_release);
+                queue->segment_metadata[previous_segment].reader_count.fetch_sub(1, std::memory_order_release);
                 next_segment_boundary = segment_boundaries[current_segment];
                 if (next_segment_boundary == 0) [[unlikely]]
                 {
@@ -144,8 +144,8 @@ template <standard_layout T, uint32_t QueueSize, uint8_t NumSegments> struct Bro
                     read_position = 0;
                 }
             }
-            Entry *entry = &values[read_position];
-            if (entry->generation.load(std::memory_order_acquire) == generation) [[likely]]
+            Entry<T> *entry = &queue->values[read_position];
+            if (entry->generation.load(std::memory_order_acquire) == read_generation) [[likely]]
             {
                 return &entry->value;
             }
@@ -154,7 +154,7 @@ template <standard_layout T, uint32_t QueueSize, uint8_t NumSegments> struct Bro
                 return nullptr;
             }
         }
-    }
+    };
 
     class WriteGuard
     {
@@ -183,7 +183,7 @@ template <standard_layout T, uint32_t QueueSize, uint8_t NumSegments> struct Bro
         void insert(const T &value) noexcept
             requires(trivially_copyable<T>)
         {
-            std::memcopy(&entry->value, &value, sizeof(T));
+            std::memcpy(&entry->value, &value, sizeof(T));
         }
 
         void insert(const T &value)
@@ -198,6 +198,18 @@ template <standard_layout T, uint32_t QueueSize, uint8_t NumSegments> struct Bro
         }
     };
 
+    Subscriber subscribe() noexcept
+    {
+        const auto current_metadata = join_metadata.load(std::memory_order_acquire);
+        const uint8_t current_generation = extract_writer_generation(current_metadata);
+        const uint8_t current_segment = extract_current_segment(current_metadata);
+        // If the writer were able to lap the entire queue between the fetch above and this update,
+        // it could stall out the reader for one entire lap. Practically, that is impossible.
+        segment_metadata[current_segment].reader_count.fetch_add(1, std::memory_order_release);
+        auto read_position = static_cast<uint32_t>(current_segment) * segment_size;
+        return {read_position, current_generation};
+    }
+
     FORCE_INLINE std::optional<WriteGuard> allocate() noexcept
     {
         if (writer_position == writer_next_segment_boundary) [[unlikely]]
@@ -205,8 +217,7 @@ template <standard_layout T, uint32_t QueueSize, uint8_t NumSegments> struct Bro
             const uint8_t next_segment = (writer_current_segment + 1) & segment_mask;
             if (segment_metadata[next_segment].reader_count.load(std::memory_order_acquire) == 0) [[likely]]
             {
-                const uint64_t join_metadata = join_metadata.load(std::memory_order_relaxed);
-                writer_generation = (next_segment == 0) ? writer_generation ^= 1 : current_generation;
+                writer_generation = (next_segment == 0) ? writer_generation ^= 1 : writer_generation;
                 writer_position = (next_segment == 0) ? 0 : writer_position + 1;
                 writer_current_segment = next_segment;
                 const uint64_t new_metadata = (static_cast<uint64_t>(writer_generation) << 32) | static_cast<uint64_t>(writer_current_segment);
@@ -218,8 +229,8 @@ template <standard_layout T, uint32_t QueueSize, uint8_t NumSegments> struct Bro
                 return std::nullopt;
             }
         }
-        Entry *entry = &values[writer_position];
+        Entry<T> *entry = &values[writer_position];
         ++writer_position;
-        return {std::in_place, entry, writer_generation};
+        return {std::in_place, writer_generation, entry};
     }
 };

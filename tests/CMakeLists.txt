@@ -1,6 +1,6 @@
 include(FetchContent)
 
-if(BUILD_TESTING)
+if(BRING_BUILD_TESTING)
     FetchContent_Declare(
         googletest
         GIT_REPOSITORY https://github.com/google/googletest.git
@@ -18,8 +18,8 @@ if(BUILD_TESTING)
     enable_testing()
     
     # Add broadcast buffer test executable
-    add_executable(broadcast_buffer_test broadcast_buffer_test.cpp)
-    target_link_libraries(broadcast_buffer_test
+    add_executable(broadcast_queue_test broadcast_queue_test.cpp)
+    target_link_libraries(broadcast_queue_test
         PRIVATE
         gtest
         gtest_main
@@ -27,23 +27,22 @@ if(BUILD_TESTING)
     )
     
     # Register the test
-    add_test(NAME broadcast_buffer_test COMMAND broadcast_buffer_test)
+    add_test(NAME broadcast_queue_test COMMAND broadcast_queue_test)
 endif()
 
-if(BUILD_BENCHMARKS)
+if(BRING_BUILD_BENCHMARKS)
     FetchContent_Declare(
         benchmark
         GIT_REPOSITORY https://github.com/google/benchmark.git
         GIT_TAG v1.8.3 # Use a specific release tag for stability
     )
 
-    # Disable benchmark tests
-    #set(BENCHMARK_ENABLE_TESTING OFF CACHE BOOL "Disable benchmark testing" FORCE)
+    set(BENCHMARK_ENABLE_TESTING OFF CACHE BOOL "Disable benchmark testing" FORCE)
 
     FetchContent_MakeAvailable(benchmark)
     
-    add_executable(broadcast_buffer_benchmark broadcast_buffer_benchmark.cpp)
-    target_link_libraries(broadcast_buffer_benchmark
+    add_executable(broadcast_queue_benchmark broadcast_queue_benchmark.cpp)
+    target_link_libraries(broadcast_queue_benchmark
         PRIVATE
         benchmark::benchmark
         ${PROJECT_NAME}

@@ -1,6 +1,6 @@
 include(FetchContent)
 
-if(BRING_BUILD_TESTING)
+if(BRING_BUILD_TESTS)
     FetchContent_Declare(
         googletest
         GIT_REPOSITORY https://github.com/google/googletest.git
@@ -18,7 +18,7 @@ if(BRING_BUILD_TESTING)
     enable_testing()
     
     # Add broadcast buffer test executable
-    add_executable(broadcast_queue_test broadcast_queue_test.cpp)
+    add_executable(broadcast_queue_test broadcast_buffer_test.cpp)
     target_link_libraries(broadcast_queue_test
         PRIVATE
         gtest

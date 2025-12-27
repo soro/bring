@@ -17,17 +17,25 @@ if(BRING_BUILD_TESTS)
     # Enable testing functionality
     enable_testing()
     
-    # Add broadcast buffer test executable
-    add_executable(broadcast_queue_test broadcast_buffer_test.cpp)
-    target_link_libraries(broadcast_queue_test
+    # Standard Broadcast Queue Test
+    add_executable(test_broadcast_queue test_broadcast_queue.cpp)
+    target_link_libraries(test_broadcast_queue
         PRIVATE
         gtest
         gtest_main
         ${PROJECT_NAME}
     )
-    
-    # Register the test
-    add_test(NAME broadcast_queue_test COMMAND broadcast_queue_test)
+    add_test(NAME test_broadcast_queue COMMAND test_broadcast_queue)
+
+    # Optimized Broadcast Queue Test
+    add_executable(test_optimized_broadcast_queue test_optimized_broadcast_queue.cpp)
+    target_link_libraries(test_optimized_broadcast_queue
+        PRIVATE
+        gtest
+        gtest_main
+        ${PROJECT_NAME}
+    )
+    add_test(NAME test_optimized_broadcast_queue COMMAND test_optimized_broadcast_queue)
 endif()
 
 if(BRING_BUILD_BENCHMARKS)
@@ -41,8 +49,17 @@ if(BRING_BUILD_BENCHMARKS)
 
     FetchContent_MakeAvailable(benchmark)
     
-    add_executable(broadcast_queue_benchmark broadcast_queue_benchmark.cpp)
-    target_link_libraries(broadcast_queue_benchmark
+    # Standard Broadcast Queue Benchmark
+    add_executable(benchmark_broadcast_queue benchmark_broadcast_queue.cpp)
+    target_link_libraries(benchmark_broadcast_queue
+        PRIVATE
+        benchmark::benchmark
+        ${PROJECT_NAME}
+    )
+
+    # Optimized Broadcast Queue Benchmark
+    add_executable(benchmark_optimized_broadcast_queue benchmark_optimized_broadcast_queue.cpp)
+    target_link_libraries(benchmark_optimized_broadcast_queue
         PRIVATE
         benchmark::benchmark
         ${PROJECT_NAME}

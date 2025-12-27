@@ -88,7 +88,7 @@ template <standard_layout T, uint32_t QueueSize, uint8_t NumSegments> struct Bro
     alignas(dest_int_s) std::atomic<uint16_t> join_metadata;
 
   public:
-    BroadcastQueue() noexcept : writer_position(0), writer_generation(0), writer_current_segment(0), writer_next_segment_boundary(segment_boundaries[0])
+    BroadcastQueue() noexcept : writer_position(0), writer_next_segment_boundary(segment_boundaries[0]), writer_generation(0), writer_current_segment(0)
     {
         for (uint8_t i = 0; i < NumSegments; ++i)
         {
@@ -113,8 +113,8 @@ template <standard_layout T, uint32_t QueueSize, uint8_t NumSegments> struct Bro
         uint8_t read_generation;
 
       public:
-        Subscriber(uint32_t read_position, uint32_t read_generation)
-            : read_position(read_position), next_segment_boundary((position_to_segment(read_position) + 1) * segment_size), read_generation(read_generation)
+        Subscriber(BroadcastQueue *queue, uint32_t read_position, uint32_t read_generation)
+            : queue(queue), read_position(read_position), next_segment_boundary((position_to_segment(read_position) + 1) * segment_size), read_generation(read_generation)
         {
         }
 
@@ -207,7 +207,7 @@ template <standard_layout T, uint32_t QueueSize, uint8_t NumSegments> struct Bro
         // it could stall out the reader for one entire lap. Practically, that is impossible.
         segment_metadata[current_segment].reader_count.fetch_add(1, std::memory_order_release);
         auto read_position = static_cast<uint32_t>(current_segment) * segment_size;
-        return {read_position, current_generation};
+        return {this, read_position, current_generation};
     }
 
     FORCE_INLINE std::optional<WriteGuard> allocate() noexcept
@@ -217,8 +217,15 @@ template <standard_layout T, uint32_t QueueSize, uint8_t NumSegments> struct Bro
             const uint8_t next_segment = (writer_current_segment + 1) & segment_mask;
             if (segment_metadata[next_segment].reader_count.load(std::memory_order_acquire) == 0) [[likely]]
             {
-                writer_generation = (next_segment == 0) ? writer_generation ^= 1 : writer_generation;
-                writer_position = (next_segment == 0) ? 0 : writer_position + 1;
+                if (next_segment == 0)
+                {
+                    writer_generation ^= 1;
+                    writer_position = 0;
+                }
+                else
+                {
+                    writer_position += 1;
+                }
                 writer_current_segment = next_segment;
                 const uint64_t new_metadata = (static_cast<uint64_t>(writer_generation) << 32) | static_cast<uint64_t>(writer_current_segment);
                 join_metadata.store(new_metadata, std::memory_order_release);
@@ -231,6 +238,6 @@ template <standard_layout T, uint32_t QueueSize, uint8_t NumSegments> struct Bro
         }
         Entry<T> *entry = &values[writer_position];
         ++writer_position;
-        return {std::in_place, writer_generation, entry};
+        return std::make_optional<WriteGuard>(writer_generation, entry);
     }
 };

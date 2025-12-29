@@ -276,6 +276,20 @@ public:
             // A branch allows the CPU to speculatively prefetch the next data slot 
             // while the instruction pointer is resolved.
             if (r_pos_ == r_next_boundary_) [[unlikely]] {
+                // Deadlock Fix: Lazy Transition.
+                // We must NOT increment the reader count for the next segment until we know
+                // the writer has actually written data there. Otherwise, we might race:
+                // Reader enters Next Seg -> Writer tries to enter Next Seg -> Writer sees Reader -> Blocks.
+                
+                const bool wrapping = (r_pos_ == QueueSize);
+                const uint32_t peek_idx = wrapping ? 0 : r_pos_;
+                const uint8_t expected_gen = r_gen_ ^ static_cast<uint8_t>(wrapping);
+                
+                if (queue_->values_[peek_idx].generation.load(std::memory_order_acquire) != expected_gen) {
+                    return nullptr; // Data not ready, Writer hasn't committed here yet.
+                }
+
+                // Data is ready. Safe to lock the next segment.
                 handle_transition();
             }
 

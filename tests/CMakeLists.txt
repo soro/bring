@@ -17,16 +17,6 @@ if(BRING_BUILD_TESTS)
     # Enable testing functionality
     enable_testing()
     
-    # Standard Broadcast Queue Test
-    add_executable(test_broadcast_queue test_broadcast_queue.cpp)
-    target_link_libraries(test_broadcast_queue
-        PRIVATE
-        gtest
-        gtest_main
-        ${PROJECT_NAME}
-    )
-    add_test(NAME test_broadcast_queue COMMAND test_broadcast_queue)
-
     # Optimized Broadcast Queue Test
     add_executable(test_optimized_broadcast_queue test_optimized_broadcast_queue.cpp)
     target_link_libraries(test_optimized_broadcast_queue
@@ -36,6 +26,16 @@ if(BRING_BUILD_TESTS)
         ${PROJECT_NAME}
     )
     add_test(NAME test_optimized_broadcast_queue COMMAND test_optimized_broadcast_queue)
+
+    # Optimized Broadcast Queue 2 Test
+    add_executable(test_optimized_broadcast_queue_2 test_optimized_broadcast_queue_2.cpp)
+    target_link_libraries(test_optimized_broadcast_queue_2
+        PRIVATE
+        gtest
+        gtest_main
+        ${PROJECT_NAME}
+    )
+    add_test(NAME test_optimized_broadcast_queue_2 COMMAND test_optimized_broadcast_queue_2)
 endif()
 
 if(BRING_BUILD_BENCHMARKS)
@@ -49,19 +49,27 @@ if(BRING_BUILD_BENCHMARKS)
 
     FetchContent_MakeAvailable(benchmark)
     
-    # Standard Broadcast Queue Benchmark
-    add_executable(benchmark_broadcast_queue benchmark_broadcast_queue.cpp)
-    target_link_libraries(benchmark_broadcast_queue
-        PRIVATE
-        benchmark::benchmark
-        ${PROJECT_NAME}
-    )
-
     # Optimized Broadcast Queue Benchmark
     add_executable(benchmark_optimized_broadcast_queue benchmark_optimized_broadcast_queue.cpp)
     target_link_libraries(benchmark_optimized_broadcast_queue
         PRIVATE
         benchmark::benchmark
         ${PROJECT_NAME}
+    )
+
+    # Optimized Broadcast Queue 2 Benchmark
+    add_executable(benchmark_optimized_broadcast_queue_2 benchmark_optimized_broadcast_queue_2.cpp)
+    target_link_libraries(benchmark_optimized_broadcast_queue_2
+        PRIVATE
+        benchmark::benchmark
+        ${PROJECT_NAME}
+    )
+
+    # Disruptor Benchmark
+    add_executable(benchmark_disruptor benchmark_disruptor.cpp)
+    target_include_directories(benchmark_disruptor PRIVATE ${PROJECT_SOURCE_DIR}/third-party/disruptor4cpp/include)
+    target_link_libraries(benchmark_disruptor
+        PRIVATE
+        benchmark::benchmark
     )
 endif()

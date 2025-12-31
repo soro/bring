@@ -69,7 +69,19 @@ void BM_MultiReaderThroughput(benchmark::State& state) {
     std::vector<std::thread> readers;
     for (int reader_id = 0; reader_id < num_readers; ++reader_id) {
         readers.emplace_back([&buffer, reader_id, &received_counts, &start_benchmark, &stop_readers, &sync_point]() {
-            pin_thread(reader_id + 1); // Pin readers to subsequent cores
+            // Map readers to avoid Core 0 (Writer) and its sibling (Core 1).
+            // Writer is on 0. Sibling is 1.
+            // Available: 2..15.
+            // Prefer even numbers (physical cores) first: 2, 4, 6, 8, 10, 12, 14.
+            // Then odds: 3, 5, ...
+            int core;
+            if (reader_id < 7) {
+                core = (reader_id + 1) * 2; 
+            } else {
+                core = 3 + (reader_id - 7) * 2;
+            }
+            pin_thread(core); 
+            
             auto subscriber = buffer->subscribe();
             
             sync_point.arrive_and_wait(); // Ready

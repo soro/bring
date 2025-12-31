@@ -23,6 +23,7 @@ inline void pin_thread(int core_id) {
 }
 
 #include "disruptor4cpp/disruptor4cpp.h"
+#include "disruptor4cpp/wait_strategies/busy_spin_wait_strategy.h"
 
 using namespace disruptor4cpp;
 
@@ -33,7 +34,8 @@ struct TestData {
 
 static constexpr size_t QUEUE_SIZE = 16384;
 
-using DisruptorBuffer = ring_buffer<TestData, QUEUE_SIZE, yielding_wait_strategy<>, producer_type::single>;
+// Use busy_spin_wait_strategy to match Optimized V2's pure spin
+using DisruptorBuffer = ring_buffer<TestData, QUEUE_SIZE, busy_spin_wait_strategy, producer_type::single>;
 
 void BM_Disruptor_WriteOnly(benchmark::State& state) {
     pin_thread(0);
@@ -51,7 +53,7 @@ void BM_Disruptor_WriteOnly(benchmark::State& state) {
 }
 
 void BM_Disruptor_MultiReader(benchmark::State& state) {
-    pin_thread(0);
+    pin_thread(0); // Writer on Core 0
     const int num_readers = static_cast<int>(state.range(0));
     auto buffer = std::make_unique<DisruptorBuffer>();
     
@@ -76,15 +78,26 @@ void BM_Disruptor_MultiReader(benchmark::State& state) {
     std::vector<std::thread> readers;
     for (int i = 0; i < num_readers; ++i) {
         readers.emplace_back([&, i]() {
-            pin_thread(i + 1);
+            // Mapping: (i < 7) ? (i+1)*2 : 3
+            int core;
+            if (i < 7) {
+                core = (i + 1) * 2; 
+            } else {
+                core = 3 + (i - 7) * 2; // Should map index 7 to core 3
+            }
+            pin_thread(core);
+            
             int64_t next_sequence = 0;
             auto& my_sequence = *reader_sequences[i];
             
             sync_point.arrive_and_wait();
+            
+            // Wait for start signal (Pure Spin)
             while (!start_benchmark.load(std::memory_order_acquire)) CPU_PAUSE();
 
             while (!stop_readers.load(std::memory_order_acquire)) {
                 try {
+                    // barrier->wait_for uses the strategy (busy_spin)
                     int64_t available_sequence = barrier->wait_for(next_sequence);
                     if (available_sequence >= next_sequence) {
                         while (next_sequence <= available_sequence) {
@@ -127,7 +140,7 @@ void BM_Disruptor_MultiReader(benchmark::State& state) {
     state.counters["ReadPerWriter"] = benchmark::Counter(static_cast<double>(total_read) / state.iterations());
 }
 
-BENCHMARK(BM_Disruptor_WriteOnly);
-BENCHMARK(BM_Disruptor_MultiReader)->Range(1, 8)->UseRealTime();
+BENCHMARK(BM_Disruptor_WriteOnly)->MinTime(5.0);
+BENCHMARK(BM_Disruptor_MultiReader)->Range(1, 8)->UseRealTime()->MinTime(5.0);
 
 BENCHMARK_MAIN();

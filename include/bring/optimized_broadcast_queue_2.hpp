@@ -14,17 +14,12 @@
 #include <type_traits>
 #include <utility>
 
-// =================================================================================================
-//                               PLATFORM CONFIGURATION
-// =================================================================================================
-
 #if defined(__cpp_lib_hardware_interference_size)
     static constexpr size_t CACHE_LINE_SIZE = std::hardware_destructive_interference_size;
 #else
     static constexpr size_t CACHE_LINE_SIZE = 64;
 #endif
 
-// Compiler hints
 #if defined(__GNUC__) || defined(__clang__)
     #define FORCE_INLINE __attribute__((always_inline)) inline
     #define NO_INLINE    __attribute__((noinline))
@@ -39,24 +34,23 @@
 template <typename T>
 concept StandardLayout = std::is_standard_layout_v<T>;
 
-// =================================================================================================
-//                               INTERNAL STRUCTURES
-// =================================================================================================
-
 // OPTIMIZATION 1: Use size_t (64-bit) for generation.
 template <StandardLayout T>
 struct alignas(CACHE_LINE_SIZE) Entry {
     std::atomic<size_t> generation; 
-    T value;
+    alignas(CACHE_LINE_SIZE) T value;
 };
 
-struct alignas(CACHE_LINE_SIZE) SegmentMetadata {
-    std::atomic<uint64_t> reader_count;
+// OPTIMIZATION 3: Stripe the counters to reduce contention
+// Each counter is on its own cache line.
+struct alignas(CACHE_LINE_SIZE) StripedCounter {
+    std::atomic<uint64_t> value;
 };
 
-// =================================================================================================
-//                               BROADCAST QUEUE IMPLEMENTATION
-// =================================================================================================
+struct SegmentMetadata {
+    // 8-way striping requires 8 * 64 = 512 bytes per segment.
+    std::array<StripedCounter, 8> counters;
+};
 
 template <StandardLayout T, size_t QueueSize, size_t NumSegments>
 struct BroadcastQueue {
@@ -66,8 +60,8 @@ struct BroadcastQueue {
 
     static constexpr size_t SEGMENT_SIZE = QueueSize / NumSegments;
     static constexpr size_t SEGMENT_MASK = NumSegments - 1;
+    static constexpr size_t STRIPE_MASK = 7; // 8-way striping
 
-    // Precomputed boundaries for efficient comparison
     static constexpr std::array<size_t, NumSegments> SEGMENT_BOUNDARIES = []() {
         std::array<size_t, NumSegments> boundaries{};
         for (size_t i = 0; i < NumSegments; ++i) {
@@ -89,6 +83,7 @@ private:
     } writer_;
 
     alignas(CACHE_LINE_SIZE) std::atomic<uint32_t> join_metadata_;
+    alignas(CACHE_LINE_SIZE) std::atomic<size_t> next_reader_id_;
 
     static constexpr uint32_t pack_metadata(size_t gen, size_t seg) noexcept {
         return (static_cast<uint32_t>(gen) << 16) | static_cast<uint32_t>(seg);
@@ -103,7 +98,9 @@ private:
 public:
     BroadcastQueue() noexcept {
         for (auto& seg : segment_metadata_) {
-            seg.reader_count.store(0, std::memory_order_relaxed);
+            for (auto& counter : seg.counters) {
+                counter.value.store(0, std::memory_order_relaxed);
+            }
         }
         for (auto& entry : values_) {
             entry.generation.store(1, std::memory_order_relaxed);
@@ -113,6 +110,8 @@ public:
         writer_.generation = 0;
         writer_.current_segment = 0;
         writer_.next_boundary = SEGMENT_BOUNDARIES[0];
+        
+        next_reader_id_.store(0, std::memory_order_relaxed);
 
         join_metadata_.store(pack_metadata(0, 0), std::memory_order_release);
     }
@@ -151,63 +150,59 @@ public:
         
         BroadcastQueue* queue_ = nullptr;
         
-        // OPTIMIZATION 2: Native Width Local Variables.
         size_t r_pos_ = 0;
-        size_t r_segment_boundary_ = 0; // Renamed from r_next_boundary_
+        size_t r_segment_boundary_ = 0;
         size_t r_gen_ = 0;
         size_t r_seg_ = 0;
+        size_t r_stripe_idx_ = 0; // The assigned stripe for this reader
 
-        Subscriber(BroadcastQueue* q, size_t pos, size_t gen, size_t seg)
-            : queue_(q), r_pos_(pos), r_gen_(gen), r_seg_(seg) {
-            // Initialize boundary to the end of the current segment (start of next)
+        Subscriber(BroadcastQueue* q, size_t pos, size_t gen, size_t seg, size_t stripe)
+            : queue_(q), r_pos_(pos), r_gen_(gen), r_seg_(seg), r_stripe_idx_(stripe) {
             r_segment_boundary_ = SEGMENT_BOUNDARIES[seg];
         }
 
-                NO_INLINE void handle_transition() noexcept {
-                    // 1. Identify Segments
-                    const size_t prev_seg = r_seg_;
-                    const size_t next_seg = (prev_seg + 1) & SEGMENT_MASK;
-        
-                    // 2. Hand-Over-Hand Locking
-                    // We perform this AFTER we have proven the writer is here (via poll success).
-                    queue_->segment_metadata_[next_seg].reader_count.fetch_add(1, std::memory_order_relaxed);
-                    
-                    // Release the old segment. AcqRel ensures the Add happens before the Sub.
-                    queue_->segment_metadata_[prev_seg].reader_count.fetch_sub(1, std::memory_order_acq_rel);
-        
-                    // 3. Update Local State
-                    r_seg_ = next_seg;
-                    
-                    // Update boundary to the start of the NEXT segment.
-                    r_segment_boundary_ += SEGMENT_SIZE;
-                    if (r_segment_boundary_ == QueueSize) r_segment_boundary_ = 0;
-                }
+        NO_INLINE void handle_transition() noexcept {
+            const size_t prev_seg = r_seg_;
+            const size_t next_seg = (prev_seg + 1) & SEGMENT_MASK;
+
+            // Striped Locking
+            queue_->segment_metadata_[next_seg].counters[r_stripe_idx_].value.fetch_add(1, std::memory_order_relaxed);
+            queue_->segment_metadata_[prev_seg].counters[r_stripe_idx_].value.fetch_sub(1, std::memory_order_acq_rel);
+
+            r_seg_ = next_seg;
+            
+            r_segment_boundary_ += SEGMENT_SIZE;
+            if (r_segment_boundary_ == QueueSize) r_segment_boundary_ = 0;
+        }
+
     public:
         Subscriber() = default;
 
         ~Subscriber() {
             if (queue_) {
-                queue_->segment_metadata_[r_seg_].reader_count.fetch_sub(1, std::memory_order_release);
+                queue_->segment_metadata_[r_seg_].counters[r_stripe_idx_].value.fetch_sub(1, std::memory_order_release);
             }
         }
 
         Subscriber(Subscriber&& other) noexcept 
             : queue_(other.queue_), r_pos_(other.r_pos_), 
               r_segment_boundary_(other.r_segment_boundary_), 
-              r_gen_(other.r_gen_), r_seg_(other.r_seg_) {
+              r_gen_(other.r_gen_), r_seg_(other.r_seg_),
+              r_stripe_idx_(other.r_stripe_idx_) {
             other.queue_ = nullptr;
         }
 
         Subscriber& operator=(Subscriber&& other) noexcept {
             if (this != &other) {
                 if (queue_) {
-                    queue_->segment_metadata_[r_seg_].reader_count.fetch_sub(1, std::memory_order_release);
+                    queue_->segment_metadata_[r_seg_].counters[r_stripe_idx_].value.fetch_sub(1, std::memory_order_release);
                 }
                 queue_ = other.queue_;
                 r_pos_ = other.r_pos_;
                 r_segment_boundary_ = other.r_segment_boundary_;
                 r_gen_ = other.r_gen_;
                 r_seg_ = other.r_seg_;
+                r_stripe_idx_ = other.r_stripe_idx_;
                 other.queue_ = nullptr;
             }
             return *this;
@@ -216,30 +211,20 @@ public:
         FORCE_INLINE T* poll() noexcept {
             if (!queue_) return nullptr;
 
-            // 1. Critical Path: Load & Check
             Entry<T>* entry = &queue_->values_[r_pos_];
             const size_t entry_gen = entry->generation.load(std::memory_order_acquire);
 
             if (entry_gen != r_gen_) {
-                return nullptr; // Data not ready
+                return nullptr; 
             }
 
-            // --- SUCCESS PATH ---
-            
-            // 2. Boundary Check (The User's Optimization)
-            // We use [[unlikely]] because this executes once every SEGMENT_SIZE items.
             if (r_pos_ == r_segment_boundary_) [[unlikely]] {
                 handle_transition();
             }
 
-            // 3. Advance & Wrap (Branchless)
             r_pos_++;
-            
-            // Efficient branchless wrap-around:
             const bool wrapped = (r_pos_ == QueueSize);
             r_pos_ &= -static_cast<size_t>(!wrapped);
-            
-            // Flip generation bit only if wrapped
             r_gen_ ^= static_cast<size_t>(wrapped);
 
             return &entry->value;
@@ -247,23 +232,29 @@ public:
     };
 
     Subscriber subscribe() noexcept {
+        // Assign a stripe round-robin
+        size_t stripe = next_reader_id_.fetch_add(1, std::memory_order_relaxed) & STRIPE_MASK;
+        
         uint32_t snap_a, snap_b;
         size_t seg;
 
         while (true) {
             snap_a = join_metadata_.load(std::memory_order_acquire);
             seg = unpack_seg(snap_a);
-            segment_metadata_[seg].reader_count.fetch_add(1, std::memory_order_seq_cst);
+            
+            // Register on the assigned stripe
+            segment_metadata_[seg].counters[stripe].value.fetch_add(1, std::memory_order_seq_cst);
+            
             snap_b = join_metadata_.load(std::memory_order_acquire);
             if (snap_a == snap_b) {
                 break;
             }
-            segment_metadata_[seg].reader_count.fetch_sub(1, std::memory_order_release);
+            segment_metadata_[seg].counters[stripe].value.fetch_sub(1, std::memory_order_release);
         }
 
         size_t gen = unpack_gen(snap_a);
         size_t start_pos = seg * SEGMENT_SIZE;
-        return Subscriber(this, start_pos, gen, seg);
+        return Subscriber(this, start_pos, gen, seg, stripe);
     }
 
     FORCE_INLINE std::optional<WriteGuard> allocate() noexcept {
@@ -282,7 +273,13 @@ private:
     NO_INLINE bool handle_writer_transition() noexcept {
         const size_t next_seg = (writer_.current_segment + 1) & SEGMENT_MASK;
 
-        if (segment_metadata_[next_seg].reader_count.load(std::memory_order_acquire) != 0) {
+        // Sum all stripes to check for readers
+        uint64_t readers = 0;
+        for (const auto& counter : segment_metadata_[next_seg].counters) {
+            readers += counter.value.load(std::memory_order_acquire);
+        }
+
+        if (readers != 0) {
             return false;
         }
 

@@ -12,7 +12,7 @@ static void BM_Optimized2_MultiReader(benchmark::State& state) {
     BM_MultiReaderThroughput<BenchQueue>(state);
 }
 
-BENCHMARK(BM_Optimized2_WriteOnly);
-BENCHMARK(BM_Optimized2_MultiReader)->Range(1, 8)->UseRealTime();
+BENCHMARK(BM_Optimized2_WriteOnly)->MinTime(5.0);
+BENCHMARK(BM_Optimized2_MultiReader)->Range(1, 8)->UseRealTime()->MinTime(5.0);
 
 BENCHMARK_MAIN();

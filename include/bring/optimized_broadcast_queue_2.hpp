@@ -1,18 +1,17 @@
-#ifndef BROADCAST_QUEUE_HPP
-#define BROADCAST_QUEUE_HPP
-
 #include <atomic>
-#include <array>
 #include <bit>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <memory>
 #include <new>
 #include <optional>
 #include <type_traits>
 #include <utility>
+
+// =================================================================================================
+//                               PLATFORM CONFIGURATION
+// =================================================================================================
 
 #if defined(__cpp_lib_hardware_interference_size)
     static constexpr size_t CACHE_LINE_SIZE = std::hardware_destructive_interference_size;
@@ -20,282 +19,335 @@
     static constexpr size_t CACHE_LINE_SIZE = 64;
 #endif
 
+// Compiler optimization hints
 #if defined(__GNUC__) || defined(__clang__)
     #define FORCE_INLINE __attribute__((always_inline)) inline
     #define NO_INLINE    __attribute__((noinline))
+    #if defined(__x86_64__) || defined(__i386__)
+        #include <immintrin.h>
+        #define CPU_PAUSE() _mm_pause()
+    #elif defined(__aarch64__)
+        #define CPU_PAUSE() asm volatile("yield")
+    #else
+        #define CPU_PAUSE()
+    #endif
 #elif defined(_MSC_VER)
     #define FORCE_INLINE __forceinline
     #define NO_INLINE    __declspec(noinline)
+    #include <intrin.h>
+    #define CPU_PAUSE() _mm_pause()
 #else
     #define FORCE_INLINE inline
     #define NO_INLINE
+    #define CPU_PAUSE()
 #endif
 
-template <typename T>
-concept StandardLayout = std::is_standard_layout_v<T>;
+// =================================================================================================
+//                               INTERNAL STRUCTURES
+// =================================================================================================
 
-// OPTIMIZATION 1: Use size_t (64-bit) for generation.
-template <StandardLayout T>
-struct alignas(CACHE_LINE_SIZE) Entry {
-    std::atomic<size_t> generation; 
-    alignas(CACHE_LINE_SIZE) T value;
+// 1. Safety Plane: Active Reader Counts for coarse-grained segments.
+// Padded to ensure each counter resides on a unique cache line.
+struct alignas(CACHE_LINE_SIZE) SafetyCounter {
+    std::atomic<size_t> reader_count;
 };
 
-// OPTIMIZATION 3: Stripe the counters to reduce contention
-// Each counter is on its own cache line.
-struct alignas(CACHE_LINE_SIZE) StripedCounter {
-    std::atomic<uint64_t> value;
+// 2. Availability Plane: Hierarchical Cursors.
+// Explicit padding ensures 'block_pos' (Read-Mostly) and 'intra_pos' (Write-Heavy)
+// reside on distinct cache lines to prevent False Sharing.
+struct alignas(CACHE_LINE_SIZE) AvailabilityCursors {
+    // Warm Cursor: Updated once per Block. Readers poll this first.
+    std::atomic<size_t> block_pos;
+
+    // Explicit padding
+    char _pad[CACHE_LINE_SIZE - sizeof(std::atomic<size_t>)];
+
+    // Hot Cursor: Updated every commit. Readers poll this only when caught up.
+    std::atomic<size_t> intra_pos;
 };
 
-struct SegmentMetadata {
-    // 8-way striping requires 8 * 64 = 512 bytes per segment.
-    std::array<StripedCounter, 8> counters;
-};
+// =================================================================================================
+//                               BROADCAST QUEUE IMPLEMENTATION
+// =================================================================================================
 
-template <StandardLayout T, size_t QueueSize, size_t NumSegments>
+/**
+ * @tparam T Payload type.
+ * @tparam Size Total buffer size (Power of 2).
+ * @tparam BlockSize Granularity of the "Warm" cursor update (Power of 2).
+ * @tparam NumSafetySegments Number of coarse segments for anti-lapping (Power of 2).
+ */
+template <typename T, size_t Size, size_t BlockSize = 64, size_t NumSafetySegments = 4>
 struct BroadcastQueue {
-    static_assert(std::has_single_bit(QueueSize), "QueueSize must be a power of two");
-    static_assert(std::has_single_bit(NumSegments), "NumSegments must be a power of two");
-    static_assert(QueueSize >= NumSegments, "QueueSize must be >= NumSegments");
-
-    static constexpr size_t SEGMENT_SIZE = QueueSize / NumSegments;
-    static constexpr size_t SEGMENT_MASK = NumSegments - 1;
-    static constexpr size_t STRIPE_MASK = 7; // 8-way striping
-
-    static constexpr std::array<size_t, NumSegments> SEGMENT_BOUNDARIES = []() {
-        std::array<size_t, NumSegments> boundaries{};
-        for (size_t i = 0; i < NumSegments; ++i) {
-            boundaries[i] = (i + 1) * SEGMENT_SIZE;
-        }
-        boundaries[NumSegments - 1] = QueueSize;
-        return boundaries;
-    }();
+    static_assert(std::has_single_bit(Size), "Size must be power of 2");
+    static_assert(std::has_single_bit(BlockSize), "BlockSize must be power of 2");
+    static_assert(std::has_single_bit(NumSafetySegments), "SafetySegments must be power of 2");
+    static_assert(Size >= NumSafetySegments * BlockSize, "Size must be sufficient for segments and blocks");
 
 private:
-    alignas(CACHE_LINE_SIZE) std::array<SegmentMetadata, NumSegments> segment_metadata_;
-    alignas(CACHE_LINE_SIZE) std::array<Entry<T>, QueueSize> values_;
+    static constexpr size_t MASK = Size - 1;
 
+    // Safety Plane Constants
+    static constexpr size_t SAFETY_SEG_SIZE = Size / NumSafetySegments;
+    static constexpr size_t SAFETY_MASK = NumSafetySegments - 1;
+    static constexpr size_t SAFETY_SHIFT = std::countr_zero(SAFETY_SEG_SIZE);
+
+    // Availability Plane Constants
+    static constexpr size_t BLOCK_MASK = BlockSize - 1;
+
+    // ---------------------------------------------------------------------------------------------
+    // Memory Layout (Strict Isolation)
+    // ---------------------------------------------------------------------------------------------
+
+    // 1. Data Plane: Contiguous T array.
+    std::unique_ptr<T[]> buffer_;
+
+    // 2. Safety Plane: Array of reader counts.
+    std::unique_ptr<SafetyCounter[]> safety_counts_;
+
+    // 3. Availability Plane: Cursors (Block & Intra).
+    std::unique_ptr<AvailabilityCursors> cursors_;
+
+    // 4. Writer Local State (Isolated on its own cache line)
     struct alignas(CACHE_LINE_SIZE) WriterState {
-        size_t position;
-        size_t next_boundary;
-        size_t generation;
-        size_t current_segment;
+        size_t pos;
+        size_t safety_limit;    // Position where current safety segment ends
+        size_t safety_idx;      // Current safety segment index
     } writer_;
 
-    alignas(CACHE_LINE_SIZE) std::atomic<uint32_t> join_metadata_;
-    alignas(CACHE_LINE_SIZE) std::atomic<size_t> next_reader_id_;
-
-    static constexpr uint32_t pack_metadata(size_t gen, size_t seg) noexcept {
-        return (static_cast<uint32_t>(gen) << 16) | static_cast<uint32_t>(seg);
-    }
-    static constexpr size_t unpack_gen(uint32_t val) noexcept {
-        return static_cast<size_t>((val >> 16) & 0xFF);
-    }
-    static constexpr size_t unpack_seg(uint32_t val) noexcept {
-        return static_cast<size_t>(val & 0xFFFF);
-    }
-
 public:
-    BroadcastQueue() noexcept {
-        for (auto& seg : segment_metadata_) {
-            for (auto& counter : seg.counters) {
-                counter.value.store(0, std::memory_order_relaxed);
-            }
+    BroadcastQueue()
+        : buffer_(std::make_unique<T[]>(Size)),
+          safety_counts_(std::make_unique<SafetyCounter[]>(NumSafetySegments)),
+          cursors_(std::make_unique<AvailabilityCursors>())
+    {
+        for (size_t i = 0; i < NumSafetySegments; ++i) {
+            safety_counts_[i].reader_count.store(0, std::memory_order_relaxed);
         }
-        for (auto& entry : values_) {
-            entry.generation.store(1, std::memory_order_relaxed);
-        }
+        cursors_->block_pos.store(0, std::memory_order_relaxed);
+        cursors_->intra_pos.store(0, std::memory_order_release);
 
-        writer_.position = 0;
-        writer_.generation = 0;
-        writer_.current_segment = 0;
-        writer_.next_boundary = SEGMENT_BOUNDARIES[0];
-        
-        next_reader_id_.store(0, std::memory_order_relaxed);
-
-        join_metadata_.store(pack_metadata(0, 0), std::memory_order_release);
+        writer_ = {0, SAFETY_SEG_SIZE, 0};
     }
 
     BroadcastQueue(const BroadcastQueue&) = delete;
     BroadcastQueue& operator=(const BroadcastQueue&) = delete;
 
+    // =============================================================================================
+    // Write Guard (Zero-Copy & Hierarchical Commit)
+    // =============================================================================================
     class WriteGuard {
-        Entry<T>* entry_;
-        size_t target_gen_;
+        T* ptr_;
+        std::atomic<size_t>* intra_ptr_;
+        std::atomic<size_t>* block_ptr_; // nullptr unless at boundary
+        size_t commit_pos_;
 
     public:
-        FORCE_INLINE WriteGuard(Entry<T>* e, size_t g) : entry_(e), target_gen_(g) {}
+        // We hoist the "is block boundary?" check to the allocate() method to remove
+        // branches from the critical destructor path.
+        FORCE_INLINE WriteGuard(T* p, std::atomic<size_t>* ip, std::atomic<size_t>* bp, size_t pos)
+            : ptr_(p), intra_ptr_(ip), block_ptr_(bp), commit_pos_(pos) {}
 
         FORCE_INLINE ~WriteGuard() {
-            if (entry_) {
-                entry_->generation.store(target_gen_, std::memory_order_release);
+            if (ptr_) {
+                // 1. Commit Hot Cursor (Always)
+                // Release ensures payload is visible to anyone polling 'intra_pos'.
+                intra_ptr_->store(commit_pos_, std::memory_order_release);
+
+                // 2. Commit Warm Cursor (Conditional)
+                // Only non-null at block boundaries.
+                // Release ensures readers checking ONLY 'block_pos' also see the payload.
+                if (block_ptr_) {
+                    block_ptr_->store(commit_pos_, std::memory_order_release);
+                }
             }
         }
 
-        WriteGuard(WriteGuard&& other) noexcept 
-            : entry_(other.entry_), target_gen_(other.target_gen_) {
-            other.entry_ = nullptr;
-        }
+        WriteGuard(WriteGuard&& o) noexcept
+            : ptr_(o.ptr_), intra_ptr_(o.intra_ptr_), block_ptr_(o.block_ptr_), commit_pos_(o.commit_pos_)
+            { o.ptr_ = nullptr; }
 
-        template <typename... Args>
-        void emplace(Args&&... args) {
-            std::construct_at(&entry_->value, std::forward<Args>(args)...);
-        }
-        
-        FORCE_INLINE T* data() noexcept { return &entry_->value; }
+        template <typename... Args> void emplace(Args&&... args) { std::construct_at(ptr_, std::forward<Args>(args)...); }
+        FORCE_INLINE T* data() noexcept { return ptr_; }
     };
 
+    // =============================================================================================
+    // Subscriber (Reader)
+    // =============================================================================================
     class Subscriber {
         friend struct BroadcastQueue;
-        
-        BroadcastQueue* queue_ = nullptr;
-        
-        size_t r_pos_ = 0;
-        size_t r_segment_boundary_ = 0;
-        size_t r_gen_ = 0;
-        size_t r_seg_ = 0;
-        size_t r_stripe_idx_ = 0; // The assigned stripe for this reader
 
-        Subscriber(BroadcastQueue* q, size_t pos, size_t gen, size_t seg, size_t stripe)
-            : queue_(q), r_pos_(pos), r_gen_(gen), r_seg_(seg), r_stripe_idx_(stripe) {
-            r_segment_boundary_ = SEGMENT_BOUNDARIES[seg];
+        BroadcastQueue* q_ = nullptr;
+
+        size_t r_pos_ = 0;             // Monotonic Read Position
+        size_t r_cached_limit_ = 0;    // Hierarchical Cache (Block or Intra)
+
+        // Safety Tracking
+        size_t r_safety_boundary_ = 0; // Monotonic index where the next safety segment begins
+        size_t r_safety_idx_ = 0;      // Current Safety Segment Index
+
+        Subscriber(BroadcastQueue* q, size_t pos, size_t safety_idx)
+            : q_(q), r_pos_(pos), r_cached_limit_(0), r_safety_idx_(safety_idx)
+        {
+            // Calculate boundary: Start of the NEXT safety segment
+            // We align r_pos to the segment size to find the base.
+            size_t seg_base = (r_pos >> SAFETY_SHIFT) << SAFETY_SHIFT;
+            r_safety_boundary_ = seg_base + SAFETY_SEG_SIZE;
         }
 
-        NO_INLINE void handle_transition() noexcept {
-            const size_t prev_seg = r_seg_;
-            const size_t next_seg = (prev_seg + 1) & SEGMENT_MASK;
+        // --- Cold Path: Safety Transition ---
+        // Called ONLY when r_pos_ == r_safety_boundary_ AND data is available.
+        NO_INLINE void handle_safety_transition() noexcept {
+            const size_t prev = r_safety_idx_;
+            const size_t next = (prev + 1) & SAFETY_MASK;
 
-            // Striped Locking
-            queue_->segment_metadata_[next_seg].counters[r_stripe_idx_].value.fetch_add(1, std::memory_order_relaxed);
-            queue_->segment_metadata_[prev_seg].counters[r_stripe_idx_].value.fetch_sub(1, std::memory_order_acq_rel);
+            // Hand-Over-Hand Locking
+            // 1. Enter Next (Relaxed): Safe because we confirmed writer presence via availability check.
+            q_->safety_counts_[next].reader_count.fetch_add(1, std::memory_order_relaxed);
 
-            r_seg_ = next_seg;
-            
-            r_segment_boundary_ += SEGMENT_SIZE;
-            if (r_segment_boundary_ == QueueSize) r_segment_boundary_ = 0;
+            // 2. Leave Prev (Release): Signals we are done with the old segment.
+            q_->safety_counts_[prev].reader_count.fetch_sub(1, std::memory_order_release);
+
+            r_safety_idx_ = next;
+            r_safety_boundary_ += SAFETY_SEG_SIZE;
         }
 
     public:
         Subscriber() = default;
-
         ~Subscriber() {
-            if (queue_) {
-                queue_->segment_metadata_[r_seg_].counters[r_stripe_idx_].value.fetch_sub(1, std::memory_order_release);
-            }
+            if (q_) q_->safety_counts_[r_safety_idx_].reader_count.fetch_sub(1, std::memory_order_release);
         }
 
-        Subscriber(Subscriber&& other) noexcept 
-            : queue_(other.queue_), r_pos_(other.r_pos_), 
-              r_segment_boundary_(other.r_segment_boundary_), 
-              r_gen_(other.r_gen_), r_seg_(other.r_seg_),
-              r_stripe_idx_(other.r_stripe_idx_) {
-            other.queue_ = nullptr;
-        }
+        Subscriber(Subscriber&& o) noexcept
+            : q_(o.q_), r_pos_(o.r_pos_), r_cached_limit_(o.r_cached_limit_),
+              r_safety_boundary_(o.r_safety_boundary_), r_safety_idx_(o.r_safety_idx_)
+            { o.q_ = nullptr; }
 
-        Subscriber& operator=(Subscriber&& other) noexcept {
-            if (this != &other) {
-                if (queue_) {
-                    queue_->segment_metadata_[r_seg_].counters[r_stripe_idx_].value.fetch_sub(1, std::memory_order_release);
-                }
-                queue_ = other.queue_;
-                r_pos_ = other.r_pos_;
-                r_segment_boundary_ = other.r_segment_boundary_;
-                r_gen_ = other.r_gen_;
-                r_seg_ = other.r_seg_;
-                r_stripe_idx_ = other.r_stripe_idx_;
-                other.queue_ = nullptr;
+        Subscriber& operator=(Subscriber&& o) noexcept {
+            if (this != &o) {
+                if (q_) q_->safety_counts_[r_safety_idx_].reader_count.fetch_sub(1, std::memory_order_release);
+                q_ = o.q_; r_pos_ = o.r_pos_; r_cached_limit_ = o.r_cached_limit_;
+                r_safety_boundary_ = o.r_safety_boundary_; r_safety_idx_ = o.r_safety_idx_;
+                o.q_ = nullptr;
             }
             return *this;
         }
 
         FORCE_INLINE T* poll() noexcept {
-            if (!queue_) return nullptr;
+            if (!q_) return nullptr;
 
-            Entry<T>* entry = &queue_->values_[r_pos_];
-            const size_t entry_gen = entry->generation.load(std::memory_order_acquire);
+            // ---------------------------------------------------------
+            // 1. Availability Check (Hierarchical)
+            // ---------------------------------------------------------
 
-            if (entry_gen != r_gen_) {
-                return nullptr; 
+            // Fast Path: Check against local cache. Zero atomic overhead.
+            if (r_pos_ >= r_cached_limit_) [[unlikely]] {
+
+                // Warm Path: Check Block Cursor (Shared Cache Line)
+                // This line is rarely written to (every BlockSize items).
+                // If we are lagging, this check succeeds and we process a full batch.
+                size_t block_limit = q_->cursors_->block_pos.load(std::memory_order_acquire);
+
+                if (block_limit > r_pos_) {
+                    r_cached_limit_ = block_limit;
+                } else {
+                    // Hot Path: Check Intra Cursor (Modified Cache Line)
+                    // We only steal the cache line from the writer if we are fully caught up.
+                    size_t intra_limit = q_->cursors_->intra_pos.load(std::memory_order_acquire);
+
+                    if (intra_limit > r_pos_) {
+                        r_cached_limit_ = intra_limit;
+                    } else {
+                        // Truly Empty
+                        return nullptr;
+                    }
+                }
             }
 
-            if (r_pos_ == r_segment_boundary_) [[unlikely]] {
-                handle_transition();
+            // ---------------------------------------------------------
+            // 2. Safety Check (Deferred Transition)
+            // ---------------------------------------------------------
+
+            // We only check safety boundary if we have confirmed data (r_pos < r_cached_limit).
+            // If we hit the boundary, we know the writer is *past* it, so it is safe to enter.
+            if (r_pos_ == r_safety_boundary_) [[unlikely]] {
+                handle_safety_transition();
             }
 
+            // ---------------------------------------------------------
+            // 3. Access Data
+            // ---------------------------------------------------------
+            // Pure Monotonic Indexing -> Physical Mask
+            T* val = &q_->buffer_[r_pos_ & MASK];
             r_pos_++;
-            const bool wrapped = (r_pos_ == QueueSize);
-            r_pos_ &= -static_cast<size_t>(!wrapped);
-            r_gen_ ^= static_cast<size_t>(wrapped);
-
-            return &entry->value;
+            return val;
         }
     };
 
-    Subscriber subscribe() noexcept {
-        // Assign a stripe round-robin
-        size_t stripe = next_reader_id_.fetch_add(1, std::memory_order_relaxed) & STRIPE_MASK;
-        
-        uint32_t snap_a, snap_b;
-        size_t seg;
-
-        while (true) {
-            snap_a = join_metadata_.load(std::memory_order_acquire);
-            seg = unpack_seg(snap_a);
-            
-            // Register on the assigned stripe
-            segment_metadata_[seg].counters[stripe].value.fetch_add(1, std::memory_order_seq_cst);
-            
-            snap_b = join_metadata_.load(std::memory_order_acquire);
-            if (snap_a == snap_b) {
-                break;
-            }
-            segment_metadata_[seg].counters[stripe].value.fetch_sub(1, std::memory_order_release);
-        }
-
-        size_t gen = unpack_gen(snap_a);
-        size_t start_pos = seg * SEGMENT_SIZE;
-        return Subscriber(this, start_pos, gen, seg, stripe);
-    }
+    // =============================================================================================
+    // Public API
+    // =============================================================================================
 
     FORCE_INLINE std::optional<WriteGuard> allocate() noexcept {
-        if (writer_.position == writer_.next_boundary) [[unlikely]] {
-            if (!handle_writer_transition()) {
-                return std::nullopt; 
-            }
+        // Safety Limit Check (Coarse)
+        // Only check when we hit the limit of the current safety segment.
+        if (writer_.pos == writer_.safety_limit) [[unlikely]] {
+            if (!handle_writer_transition()) return std::nullopt;
         }
 
-        Entry<T>* entry = &values_[writer_.position];
-        writer_.position++;
-        return WriteGuard(entry, writer_.generation);
+        T* ptr = &buffer_[writer_.pos & MASK];
+        writer_.pos++;
+
+        // Prepare Hierarchical Update
+        // Determine if this write completes a block.
+        std::atomic<size_t>* block_ptr = nullptr;
+        if ((writer_.pos & BLOCK_MASK) == 0) {
+            block_ptr = &cursors_->block_pos;
+        }
+
+        // Return Guard for in-place construction.
+        return WriteGuard(ptr, &cursors_->intra_pos, block_ptr, writer_.pos);
+    }
+
+    Subscriber subscribe() noexcept {
+        // Join at the Tail (latest data) safely.
+        size_t snap_pos, seg_idx;
+
+        // OCC Loop: Ensures we don't register in a segment that is being overwritten.
+        while (true) {
+            snap_pos = cursors_->intra_pos.load(std::memory_order_acquire);
+
+            // Map monotonic pos to Safety Segment Index
+            seg_idx = (snap_pos >> SAFETY_SHIFT) & SAFETY_MASK;
+
+            // Tentative Register
+            safety_counts_[seg_idx].reader_count.fetch_add(1, std::memory_order_seq_cst);
+
+            // Validation: Did the writer lap the buffer while we registered?
+            // If (current_pos - snapshot) >= Size, the writer has wrapped around.
+            size_t check_pos = cursors_->intra_pos.load(std::memory_order_acquire);
+            if (check_pos - snap_pos < Size) break;
+
+            // Failed (Writer was too fast): Undo and Retry
+            safety_counts_[seg_idx].reader_count.fetch_sub(1, std::memory_order_release);
+            CPU_PAUSE();
+        }
+
+        return Subscriber(this, snap_pos, seg_idx);
     }
 
 private:
     NO_INLINE bool handle_writer_transition() noexcept {
-        const size_t next_seg = (writer_.current_segment + 1) & SEGMENT_MASK;
+        const size_t next_idx = (writer_.safety_idx + 1) & SAFETY_MASK;
 
-        // Sum all stripes to check for readers
-        uint64_t readers = 0;
-        for (const auto& counter : segment_metadata_[next_seg].counters) {
-            readers += counter.value.load(std::memory_order_acquire);
-        }
-
-        if (readers != 0) {
+        // Writer Safety: Ensure next segment has no readers.
+        // Acquire ensures we see the decrements from readers leaving this segment.
+        if (safety_counts_[next_idx].reader_count.load(std::memory_order_acquire) != 0) {
+            CPU_PAUSE();
             return false;
         }
 
-        writer_.current_segment = next_seg;
-        writer_.next_boundary = SEGMENT_BOUNDARIES[next_seg];
-
-        const bool wrapped = (next_seg == 0);
-        writer_.generation ^= static_cast<size_t>(wrapped);
-        
-        const size_t wrap_mask = -static_cast<intptr_t>(wrapped);
-        writer_.position &= ~wrap_mask;
-
-        const uint32_t new_meta = pack_metadata(writer_.generation, writer_.current_segment);
-        join_metadata_.store(new_meta, std::memory_order_release);
+        writer_.safety_idx = next_idx;
+        writer_.safety_limit += SAFETY_SEG_SIZE;
         return true;
     }
 };
-
-#endif // BROADCAST_QUEUE_HPP

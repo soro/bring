@@ -36,6 +36,16 @@ if(BRING_BUILD_TESTS)
         ${PROJECT_NAME}
     )
     add_test(NAME test_optimized_broadcast_queue_2 COMMAND test_optimized_broadcast_queue_2)
+
+    # Optimized Broadcast Ring Buffer Test
+    add_executable(test_optimized_broadcast_buffer test_optimized_broadcast_buffer.cpp)
+    target_link_libraries(test_optimized_broadcast_buffer
+        PRIVATE
+        gtest
+        gtest_main
+        ${PROJECT_NAME}
+    )
+    add_test(NAME test_optimized_broadcast_buffer COMMAND test_optimized_broadcast_buffer)
 endif()
 
 if(BRING_BUILD_BENCHMARKS)
@@ -60,6 +70,22 @@ if(BRING_BUILD_BENCHMARKS)
     # Optimized Broadcast Queue 2 Benchmark
     add_executable(benchmark_optimized_broadcast_queue_2 benchmark_optimized_broadcast_queue_2.cpp)
     target_link_libraries(benchmark_optimized_broadcast_queue_2
+        PRIVATE
+        benchmark::benchmark
+        ${PROJECT_NAME}
+    )
+
+    # Optimized Broadcast Ring Buffer Benchmark
+    add_executable(benchmark_optimized_broadcast_buffer benchmark_optimized_broadcast_buffer.cpp)
+    target_link_libraries(benchmark_optimized_broadcast_buffer
+        PRIVATE
+        benchmark::benchmark
+        ${PROJECT_NAME}
+    )
+
+    # Wait Strategy Benchmark
+    add_executable(benchmark_wait_experiment benchmark_wait_experiment.cpp)
+    target_link_libraries(benchmark_wait_experiment
         PRIVATE
         benchmark::benchmark
         ${PROJECT_NAME}

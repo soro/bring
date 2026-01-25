@@ -48,6 +48,8 @@ class BroadcastRingBuffer {
     // 8-byte alignment required for atomic uint64_t access on most platforms
     static constexpr uint64_t ALIGNMENT = 8;
 
+    static_assert(BufferSize <= 0xFFFFFFFF, "BufferSize must fit in 32 bits for header packing");
+
     // --- Header Sentinels ---
     // The header is simply a uint64_t offset to the NEXT header.
     static constexpr uint64_t HDR_WAIT = 0; // "End of Stream"
@@ -109,11 +111,11 @@ public:
     class WriteGuard {
         BroadcastRingBuffer* ring_;
         uint64_t header_pos_;
-        uint64_t next_pos_;
+        uint64_t next_header_val_; // Packed (Size << 32) | NextOffset
 
     public:
         WriteGuard(BroadcastRingBuffer* r, uint64_t h, uint64_t n) 
-            : ring_(r), header_pos_(h), next_pos_(n) {}
+            : ring_(r), header_pos_(h), next_header_val_(n) {}
 
         ~WriteGuard() {
             if (ring_) commit();
@@ -121,7 +123,7 @@ public:
 
         // Move-only
         WriteGuard(WriteGuard&& o) noexcept 
-            : ring_(o.ring_), header_pos_(o.header_pos_), next_pos_(o.next_pos_) {
+            : ring_(o.ring_), header_pos_(o.header_pos_), next_header_val_(o.next_header_val_) {
             o.ring_ = nullptr;
         }
 
@@ -131,10 +133,9 @@ public:
 
         FORCE_INLINE void commit() {
             // Link the current header to the next position.
-            // Since next_pos_ is a valid offset (> 1), reader knows it's valid data.
             // Release guarantees payload is visible before the link is established.
             auto* ptr = reinterpret_cast<uint64_t*>(ring_->buffer_.get() + header_pos_);
-            std::atomic_ref<uint64_t>(*ptr).store(next_pos_, std::memory_order_release);
+            std::atomic_ref<uint64_t>(*ptr).store(next_header_val_, std::memory_order_release);
             ring_ = nullptr;
         }
     };
@@ -205,7 +206,9 @@ public:
         uint64_t curr = writer_.pos;
         writer_.pos = next_pos;
         
-        return WriteGuard(this, curr, next_pos);
+        // Pack Size (High 32) and Next Pos (Low 32)
+        uint64_t packed_header = (static_cast<uint64_t>(size) << 32) | static_cast<uint32_t>(next_pos);
+        return WriteGuard(this, curr, packed_header);
     }
 
     // =============================================================================================
@@ -260,13 +263,13 @@ public:
             while (true) {
                 // 1. Read Header (Acquire to see payload if valid)
                 auto* ptr = reinterpret_cast<uint64_t*>(ring_->buffer_.get() + pos_);
-                uint64_t next_offset = std::atomic_ref<uint64_t>(*ptr).load(std::memory_order_acquire);
+                uint64_t header_val = std::atomic_ref<uint64_t>(*ptr).load(std::memory_order_acquire);
 
                 // 2. Check Wait (Sentinel 0)
-                if (next_offset == HDR_WAIT) return std::nullopt;
+                if (header_val == HDR_WAIT) return std::nullopt;
 
                 // 3. Check Pad/Wrap (Sentinel 1)
-                if (next_offset == HDR_PAD) {
+                if (header_val == HDR_PAD) {
                     // Jump to start of next segment.
                     uint32_t next_seg_idx = (active_seg_ + 1) & SEGMENT_MASK;
                     
@@ -281,16 +284,18 @@ public:
                 }
 
                 // 4. Valid Data
+                uint32_t size = static_cast<uint32_t>(header_val >> 32);
+                uint32_t next_offset = static_cast<uint32_t>(header_val & 0xFFFFFFFF);
+
                 // Payload is between [pos + 8, next_offset)
                 std::byte* data = ring_->buffer_.get() + pos_ + sizeof(uint64_t);
-                size_t len = next_offset - pos_ - sizeof(uint64_t);
                 
                 // Advance internal position for the *next* call.
                 // Note: We do NOT release the lock yet. We hold the lock on 'active_seg_'
                 // which contains the data we are returning.
                 pos_ = next_offset;
 
-                return std::span<const std::byte>{data, len};
+                return std::span<const std::byte>{data, size};
             }
         }
     };

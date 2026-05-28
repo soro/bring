@@ -1,0 +1,42 @@
+load("@prelude//toolchains:cxx.bzl", "system_cxx_toolchain")
+load("@prelude//toolchains:genrule.bzl", "system_genrule_toolchain")
+load("@prelude//toolchains:python.bzl", "system_python_bootstrap_toolchain")
+load("@prelude//tests:test_toolchain.bzl", "noop_test_toolchain")
+
+system_cxx_toolchain(
+    name = "cxx",
+    compiler = "/usr/bin/clang",
+    cxx_compiler = "/usr/bin/clang++",
+    compiler_type = "clang",
+    archiver = "/usr/bin/ar",
+    linker = "/usr/bin/clang++",
+    link_flags = ["-fuse-ld=mold"],
+    visibility = ["PUBLIC"],
+)
+
+system_cxx_toolchain(
+    name = "cxx_no_default_deps",
+    compiler = "/usr/bin/clang",
+    cxx_compiler = "/usr/bin/clang++",
+    compiler_type = "clang",
+    archiver = "/usr/bin/ar",
+    linker = "/usr/bin/clang++",
+    link_flags = ["-fuse-ld=mold"],
+    visibility = ["PUBLIC"],
+)
+
+system_genrule_toolchain(
+    name = "genrule",
+    visibility = ["PUBLIC"],
+)
+
+system_python_bootstrap_toolchain(
+    name = "python_bootstrap",
+    interpreter = "/usr/bin/python3",
+    visibility = ["PUBLIC"],
+)
+
+noop_test_toolchain(
+    name = "test",
+    visibility = ["PUBLIC"],
+)

@@ -1,8 +1,8 @@
 #ifndef BROADCAST_QUEUE_HPP
 #define BROADCAST_QUEUE_HPP
 
-#include <atomic>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cassert>
 #include <cstddef>
@@ -18,26 +18,36 @@
 //                               CONFIGURATION & HELPER MACROS
 // =================================================================================================
 
-#if defined(__cpp_lib_hardware_interference_size)
-    static constexpr size_t CACHE_LINE_SIZE = std::hardware_destructive_interference_size;
-#else
-    // Fallback for architectures/compilers that don't support the feature test macro
-    static constexpr size_t CACHE_LINE_SIZE = 64;
+#ifndef BRING_CACHE_LINE_SIZE
+#define BRING_CACHE_LINE_SIZE 64
 #endif
 
-// Optimization hints for I-Cache layout
+#ifndef BRING_FORCE_INLINE
 #if defined(__GNUC__) || defined(__clang__)
-    #define FORCE_INLINE __attribute__((always_inline)) inline
-    #define NO_INLINE    __attribute__((noinline))
-    #define COLD_PATH    __attribute__((cold))
+#define BRING_FORCE_INLINE __attribute__((always_inline)) inline
 #elif defined(_MSC_VER)
-    #define FORCE_INLINE __forceinline
-    #define NO_INLINE    __declspec(noinline)
-    #define COLD_PATH
+#define BRING_FORCE_INLINE __forceinline
 #else
-    #define FORCE_INLINE inline
-    #define NO_INLINE
-    #define COLD_PATH
+#define BRING_FORCE_INLINE inline
+#endif
+#endif
+
+#ifndef BRING_NO_INLINE
+#if defined(__GNUC__) || defined(__clang__)
+#define BRING_NO_INLINE __attribute__((noinline))
+#elif defined(_MSC_VER)
+#define BRING_NO_INLINE __declspec(noinline)
+#else
+#define BRING_NO_INLINE
+#endif
+#endif
+
+#ifndef BRING_COLD_PATH
+#if defined(__GNUC__) || defined(__clang__)
+#define BRING_COLD_PATH __attribute__((cold))
+#else
+#define BRING_COLD_PATH
+#endif
 #endif
 
 template <typename T>
@@ -49,18 +59,19 @@ concept StandardLayout = std::is_standard_layout_v<T>;
 
 // A single slot in the ring buffer.
 // We align EACH entry to the cache line size.
-// Trade-off: Uses more memory (padding), but guarantees that a Writer at index `i` 
-// never invalidates the cache line of a Reader at index `i-1`. 
+// Trade-off: Uses more memory (padding), but guarantees that a Writer at index `i`
+// never invalidates the cache line of a Reader at index `i-1`.
 // In low-latency broadcast, this stability is often worth the capacity cost.
-template <StandardLayout T>
-struct alignas(CACHE_LINE_SIZE) Entry {
+template <StandardLayout T> struct alignas(BRING_CACHE_LINE_SIZE) Entry
+{
     std::atomic<uint8_t> generation; // Monotonic flag (toggles 0 <-> 1)
     T value;                         // Payload
 };
 
 // Tracks active readers in a specific segment.
 // Aligned to prevent false sharing between counters of adjacent segments.
-struct alignas(CACHE_LINE_SIZE) SegmentMetadata {
+struct alignas(BRING_CACHE_LINE_SIZE) SegmentMetadata
+{
     std::atomic<uint64_t> reader_count;
 };
 
@@ -68,8 +79,8 @@ struct alignas(CACHE_LINE_SIZE) SegmentMetadata {
 //                               BROADCAST QUEUE IMPLEMENTATION
 // =================================================================================================
 
-template <StandardLayout T, uint32_t QueueSize, uint32_t NumSegments>
-struct BroadcastQueue {
+template <StandardLayout T, uint32_t QueueSize, uint32_t NumSegments> struct BroadcastQueue
+{
     // ---------------------------------------------------------------------------------------------
     // Static Assertions & Constants
     // ---------------------------------------------------------------------------------------------
@@ -81,62 +92,71 @@ struct BroadcastQueue {
     static constexpr uint32_t SEGMENT_MASK = NumSegments - 1;
 
     // Precomputed boundaries allow the compiler to optimize checks without runtime arithmetic
-    static constexpr std::array<uint32_t, NumSegments> SEGMENT_BOUNDARIES = []() {
+    static constexpr std::array<uint32_t, NumSegments> SEGMENT_BOUNDARIES = []()
+    {
         std::array<uint32_t, NumSegments> boundaries{};
-        for (uint32_t i = 0; i < NumSegments; ++i) {
+        for (uint32_t i = 0; i < NumSegments; ++i)
+        {
             boundaries[i] = (i + 1) * SEGMENT_SIZE;
         }
         boundaries[NumSegments - 1] = QueueSize; // Explicit clamp
         return boundaries;
     }();
 
-private:
+  private:
     // ---------------------------------------------------------------------------------------------
     // Data Layout
     // ---------------------------------------------------------------------------------------------
-    
+
     // 1. Shared Reader Counts (Read/Write by Readers, Read by Writer)
-    alignas(CACHE_LINE_SIZE) std::array<SegmentMetadata, NumSegments> segment_metadata_;
+    alignas(BRING_CACHE_LINE_SIZE) std::array<SegmentMetadata, NumSegments> segment_metadata_;
 
     // 2. Data Buffer (Read by Readers, Written by Writer)
     // The array alignment combined with Entry alignment ensures strictly aligned access.
-    alignas(CACHE_LINE_SIZE) std::array<Entry<T>, QueueSize> values_;
+    alignas(BRING_CACHE_LINE_SIZE) std::array<Entry<T>, QueueSize> values_;
 
     // 3. Writer Local State (Isolated on its own cache line)
     // Padding ensures the writer's hot variables don't share a line with 'join_metadata_'
-    struct alignas(CACHE_LINE_SIZE) WriterState {
+    struct alignas(BRING_CACHE_LINE_SIZE) WriterState
+    {
         uint32_t position;
         uint32_t next_boundary;
-        uint8_t generation;      // 0 or 1
+        uint8_t generation; // 0 or 1
         uint16_t current_segment;
     } writer_;
 
     // 4. Join Metadata (Written by Writer, Read by Subscribers)
     // Layout: [ Generation (16 bit) | Segment (16 bits) ]
     // Using 32-bit atomic allows support for up to 65536 segments.
-    alignas(CACHE_LINE_SIZE) std::atomic<uint32_t> join_metadata_;
+    alignas(BRING_CACHE_LINE_SIZE) std::atomic<uint32_t> join_metadata_;
 
     // --- Helpers for Metadata Packing ---
-    static constexpr uint32_t pack_metadata(uint8_t gen, uint16_t seg) noexcept {
+    static constexpr uint32_t pack_metadata(uint8_t gen, uint16_t seg) noexcept
+    {
         return (static_cast<uint32_t>(gen) << 16) | seg;
     }
-    static constexpr uint8_t unpack_gen(uint32_t val) noexcept {
+    static constexpr uint8_t unpack_gen(uint32_t val) noexcept
+    {
         return static_cast<uint8_t>((val >> 16) & 0xFF);
     }
-    static constexpr uint16_t unpack_seg(uint32_t val) noexcept {
+    static constexpr uint16_t unpack_seg(uint32_t val) noexcept
+    {
         return static_cast<uint16_t>(val & 0xFFFF);
     }
 
-public:
-    BroadcastQueue() noexcept {
+  public:
+    BroadcastQueue() noexcept
+    {
         // Init Reader Counts
-        for (auto& seg : segment_metadata_) {
+        for (auto &seg : segment_metadata_)
+        {
             seg.reader_count.store(0, std::memory_order_relaxed);
         }
 
         // Init Entries: Set generation to 1 (Writer starts at 0).
         // This ensures readers don't read uninitialized garbage on the first lap.
-        for (auto& entry : values_) {
+        for (auto &entry : values_)
+        {
             entry.generation.store(1, std::memory_order_relaxed);
         }
 
@@ -150,68 +170,76 @@ public:
         join_metadata_.store(pack_metadata(0, 0), std::memory_order_release);
     }
 
-    BroadcastQueue(const BroadcastQueue&) = delete;
-    BroadcastQueue& operator=(const BroadcastQueue&) = delete;
+    BroadcastQueue(const BroadcastQueue &) = delete;
+    BroadcastQueue &operator=(const BroadcastQueue &) = delete;
 
     // =============================================================================================
     // Write Guard (RAII for Zero-Copy Writes)
     // =============================================================================================
-    class WriteGuard {
-        Entry<T>* entry_;
+    class WriteGuard
+    {
+        Entry<T> *entry_;
         uint8_t target_gen_;
 
-    public:
-        FORCE_INLINE WriteGuard(Entry<T>* e, uint8_t g) : entry_(e), target_gen_(g) {}
+      public:
+        BRING_FORCE_INLINE WriteGuard(Entry<T> *e, uint8_t g) : entry_(e), target_gen_(g) {}
 
         // Commit on destruction: Publish the new generation
-        FORCE_INLINE ~WriteGuard() {
-            if (entry_) {
+        BRING_FORCE_INLINE ~WriteGuard()
+        {
+            if (entry_)
+            {
                 // Release ensures payload writes are visible before generation update
                 entry_->generation.store(target_gen_, std::memory_order_release);
             }
         }
 
         // Move Semantics
-        WriteGuard(WriteGuard&& other) noexcept 
-            : entry_(other.entry_), target_gen_(other.target_gen_) {
+        WriteGuard(WriteGuard &&other) noexcept : entry_(other.entry_), target_gen_(other.target_gen_)
+        {
             other.entry_ = nullptr;
         }
-        WriteGuard& operator=(WriteGuard&&) = delete; // Move-assignment not strictly needed for Guard
+        WriteGuard &operator=(WriteGuard &&) = delete; // Move-assignment not strictly needed for Guard
 
         // Zero-Copy API
-        template <typename... Args>
-        void emplace(Args&&... args) {
+        template <typename... Args> void emplace(Args &&...args)
+        {
             std::construct_at(&entry_->value, std::forward<Args>(args)...);
         }
-        
-        FORCE_INLINE T* data() noexcept { return &entry_->value; }
+
+        BRING_FORCE_INLINE T *data() noexcept
+        {
+            return &entry_->value;
+        }
     };
 
     // =============================================================================================
     // Subscriber (Reader Handle)
     // =============================================================================================
-    class Subscriber {
+    class Subscriber
+    {
         friend struct BroadcastQueue;
-        
-        BroadcastQueue* queue_ = nullptr;
+
+        BroadcastQueue *queue_ = nullptr;
         uint32_t r_pos_ = 0;
         uint32_t r_next_boundary_ = 0;
         uint8_t r_gen_ = 0;
         uint16_t r_seg_ = 0;
 
-        Subscriber(BroadcastQueue* q, uint32_t pos, uint8_t gen, uint16_t seg)
-            : queue_(q), r_pos_(pos), r_gen_(gen), r_seg_(seg) {
+        Subscriber(BroadcastQueue *q, uint32_t pos, uint8_t gen, uint16_t seg) : queue_(q), r_pos_(pos), r_gen_(gen), r_seg_(seg)
+        {
             r_next_boundary_ = SEGMENT_BOUNDARIES[seg];
         }
 
         // --- Cold Path: Segment Transition ---
         // Outlined to keep the hot poll() path small in I-Cache
-        NO_INLINE COLD_PATH void handle_transition() noexcept {
+        BRING_NO_INLINE BRING_COLD_PATH void handle_transition() noexcept
+        {
             // 1. Branchless Wrap-Around
             // Logic: if (pos == Size) pos = 0;
             const bool wrapped = (r_pos_ == QueueSize);
             r_gen_ ^= static_cast<uint8_t>(wrapped);
-            
+
             // Mask: -1 (0xFF..) if wrapped, 0 otherwise.
             const uint32_t wrap_mask = -static_cast<int32_t>(wrapped);
             r_pos_ &= ~wrap_mask;
@@ -223,7 +251,7 @@ public:
             // 3. Hand-Over-Hand Locking
             // Enter next segment (Relaxed is safe; barrier in Leave ensures ordering)
             queue_->segment_metadata_[next_seg].reader_count.fetch_add(1, std::memory_order_relaxed);
-            
+
             // Leave old segment (AcqRel is Critical: Enter Next must happen before Leave Prev)
             queue_->segment_metadata_[prev_seg].reader_count.fetch_sub(1, std::memory_order_acq_rel);
 
@@ -232,27 +260,30 @@ public:
             r_next_boundary_ = SEGMENT_BOUNDARIES[next_seg];
         }
 
-    public:
+      public:
         Subscriber() = default;
 
         // Cleanup: Deregister from current segment
-        ~Subscriber() {
-            if (queue_) {
+        ~Subscriber()
+        {
+            if (queue_)
+            {
                 queue_->segment_metadata_[r_seg_].reader_count.fetch_sub(1, std::memory_order_release);
             }
         }
 
         // Move Semantics
-        Subscriber(Subscriber&& other) noexcept 
-            : queue_(other.queue_), r_pos_(other.r_pos_), 
-              r_next_boundary_(other.r_next_boundary_), 
-              r_gen_(other.r_gen_), r_seg_(other.r_seg_) {
+        Subscriber(Subscriber &&other) noexcept : queue_(other.queue_), r_pos_(other.r_pos_), r_next_boundary_(other.r_next_boundary_), r_gen_(other.r_gen_), r_seg_(other.r_seg_)
+        {
             other.queue_ = nullptr;
         }
 
-        Subscriber& operator=(Subscriber&& other) noexcept {
-            if (this != &other) {
-                if (queue_) {
+        Subscriber &operator=(Subscriber &&other) noexcept
+        {
+            if (this != &other)
+            {
+                if (queue_)
+                {
                     queue_->segment_metadata_[r_seg_].reader_count.fetch_sub(1, std::memory_order_release);
                 }
                 queue_ = other.queue_;
@@ -268,24 +299,28 @@ public:
         // -----------------------------------------------------------------------------------------
         // Hybrid Poll: Branch for Structure, Branchless for Data
         // -----------------------------------------------------------------------------------------
-        FORCE_INLINE T* poll() noexcept {
-            if (!queue_) return nullptr;
+        BRING_FORCE_INLINE T *poll() noexcept
+        {
+            if (!queue_)
+                return nullptr;
 
             // Optimization 1: Structural Check (USE A BRANCH)
             // The segment stride is perfectly predictable (N-1 Not Taken, 1 Taken).
-            // A branch allows the CPU to speculatively prefetch the next data slot 
+            // A branch allows the CPU to speculatively prefetch the next data slot
             // while the instruction pointer is resolved.
-            if (r_pos_ == r_next_boundary_) [[unlikely]] {
+            if (r_pos_ == r_next_boundary_) [[unlikely]]
+            {
                 // Deadlock Fix: Lazy Transition.
                 // We must NOT increment the reader count for the next segment until we know
                 // the writer has actually written data there. Otherwise, we might race:
                 // Reader enters Next Seg -> Writer tries to enter Next Seg -> Writer sees Reader -> Blocks.
-                
+
                 const bool wrapping = (r_pos_ == QueueSize);
                 const uint32_t peek_idx = wrapping ? 0 : r_pos_;
                 const uint8_t expected_gen = r_gen_ ^ static_cast<uint8_t>(wrapping);
-                
-                if (queue_->values_[peek_idx].generation.load(std::memory_order_acquire) != expected_gen) {
+
+                if (queue_->values_[peek_idx].generation.load(std::memory_order_acquire) != expected_gen)
+                {
                     return nullptr; // Data not ready, Writer hasn't committed here yet.
                 }
 
@@ -293,15 +328,15 @@ public:
                 handle_transition();
             }
 
-            Entry<T>* entry = &queue_->values_[r_pos_];
+            Entry<T> *entry = &queue_->values_[r_pos_];
             const uint8_t entry_gen = entry->generation.load(std::memory_order_acquire);
 
             // Optimization 2: Data Readiness (USE BRANCHLESS)
-            // Data arrival is temporally unpredictable. A branch here would mispredict 
+            // Data arrival is temporally unpredictable. A branch here would mispredict
             // on "wake up" (when data arrives), causing a ~20 cycle pipeline flush.
-            
+
             const bool ready = (entry_gen == r_gen_);
-            
+
             // Create mask: 0xFF..FF if ready, 0x00..00 if not
             const uintptr_t mask = -static_cast<uintptr_t>(ready);
 
@@ -309,7 +344,7 @@ public:
             r_pos_ += static_cast<uint32_t>(ready);
 
             // Conditional Return: Returns pointer if ready, nullptr if not
-            return reinterpret_cast<T*>(reinterpret_cast<uintptr_t>(&entry->value) & mask);
+            return reinterpret_cast<T *>(reinterpret_cast<uintptr_t>(&entry->value) & mask);
         }
     };
 
@@ -318,12 +353,14 @@ public:
     // =============================================================================================
 
     // --- Subscription (Optimistic Concurrency Control) ---
-    Subscriber subscribe() noexcept {
+    Subscriber subscribe() noexcept
+    {
         uint32_t snap_a, snap_b;
         uint16_t seg;
 
         // OCC Retry Loop: Handles the race where writer moves while we register
-        while (true) {
+        while (true)
+        {
             // 1. Snapshot A (Acquire)
             snap_a = join_metadata_.load(std::memory_order_acquire);
             seg = unpack_seg(snap_a);
@@ -336,7 +373,8 @@ public:
             snap_b = join_metadata_.load(std::memory_order_acquire);
 
             // 4. Validate
-            if (snap_a == snap_b) {
+            if (snap_a == snap_b)
+            {
                 break; // Success: Writer did not move
             }
 
@@ -351,27 +389,32 @@ public:
     }
 
     // --- Allocation (Writer) ---
-    FORCE_INLINE std::optional<WriteGuard> allocate() noexcept {
+    BRING_FORCE_INLINE std::optional<WriteGuard> allocate() noexcept
+    {
         // Structural Boundary Check (Branch optimized for prefetching)
-        if (writer_.position == writer_.next_boundary) [[unlikely]] {
-            if (!handle_writer_transition()) {
+        if (writer_.position == writer_.next_boundary) [[unlikely]]
+        {
+            if (!handle_writer_transition())
+            {
                 return std::nullopt; // Queue Full / Readers Slow
             }
         }
 
         // Hot Path
-        Entry<T>* entry = &values_[writer_.position];
+        Entry<T> *entry = &values_[writer_.position];
         writer_.position++;
         return WriteGuard(entry, writer_.generation);
     }
 
-private:
+  private:
     // --- Cold Path: Writer Transition ---
-    NO_INLINE COLD_PATH bool handle_writer_transition() noexcept {
+    BRING_NO_INLINE BRING_COLD_PATH bool handle_writer_transition() noexcept
+    {
         const uint16_t next_seg = (writer_.current_segment + 1) & SEGMENT_MASK;
 
         // Check availability (Acquire syncs with Reader Release/AcqRel)
-        if (segment_metadata_[next_seg].reader_count.load(std::memory_order_acquire) != 0) {
+        if (segment_metadata_[next_seg].reader_count.load(std::memory_order_acquire) != 0)
+        {
             return false;
         }
 
@@ -381,7 +424,7 @@ private:
         // Branchless Wrap-Around
         const bool wrapped = (next_seg == 0);
         writer_.generation ^= static_cast<uint8_t>(wrapped);
-        
+
         const uint32_t wrap_mask = -static_cast<int32_t>(wrapped);
         writer_.position &= ~wrap_mask;
 

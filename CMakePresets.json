@@ -1,0 +1,60 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 23,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "clang-mold-debug",
+      "displayName": "Clang + mold Debug",
+      "binaryDir": "${sourceDir}/build/clang-mold-debug",
+      "cacheVariables": {
+        "BRING_BUILD_TESTS": "ON",
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++",
+        "CMAKE_EXE_LINKER_FLAGS": "-fuse-ld=mold"
+      }
+    },
+    {
+      "name": "clang-mold-release",
+      "displayName": "Clang + mold Release",
+      "binaryDir": "${sourceDir}/build/clang-mold-release",
+      "cacheVariables": {
+        "BRING_BUILD_TESTS": "ON",
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++",
+        "CMAKE_EXE_LINKER_FLAGS": "-fuse-ld=mold"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "clang-mold-debug",
+      "configurePreset": "clang-mold-debug"
+    },
+    {
+      "name": "clang-mold-release",
+      "configurePreset": "clang-mold-release"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "clang-mold-debug",
+      "configurePreset": "clang-mold-debug",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "clang-mold-release",
+      "configurePreset": "clang-mold-release",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ]
+}

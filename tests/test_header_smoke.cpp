@@ -1,5 +1,5 @@
 #include "bring/optimized_broadcast_buffer.hpp"
-#include "bring/optimized_broadcast_queue_2.hpp"
+#include "bring/optimized_broadcast_queue.hpp"
 
 #include <cassert>
 #include <cstring>
@@ -7,14 +7,11 @@
 int main()
 {
     {
-        BroadcastQueue<int, 32, 4> queue;
-        auto subscriber = queue.subscribe();
+        auto instance = BroadcastQueue<int, 32, 4>::create();
 
-        {
-            auto guard = queue.allocate();
-            assert(guard.has_value());
-            guard->emplace(42);
-        }
+        auto subscriber = instance.queue->subscribe();
+
+        assert(instance.writer->try_emplace(42));
 
         int *value = subscriber.poll();
         assert(value != nullptr);

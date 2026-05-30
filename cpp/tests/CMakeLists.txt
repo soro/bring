@@ -29,6 +29,7 @@ function(bring_add_test target source)
 endfunction()
 
 bring_add_test(test_optimized_broadcast_queue test_optimized_broadcast_queue.cpp)
+bring_add_test(test_optimized_broadcast_queue_spsc_experiment test_optimized_broadcast_queue_spsc_experiment.cpp)
 bring_add_test(test_optimized_broadcast_queue_2 test_optimized_broadcast_queue_2.cpp)
 bring_add_test(test_optimized_broadcast_buffer test_optimized_broadcast_buffer.cpp)
 

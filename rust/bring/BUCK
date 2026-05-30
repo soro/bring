@@ -1,0 +1,18 @@
+rust_library(
+    name = "bring",
+    crate = "bring",
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    srcs = glob(["src/**/*.rs"]),
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "spsc_queue_test",
+    crate = "spsc_queue_test",
+    crate_root = "tests/spsc_queue.rs",
+    edition = "2024",
+    srcs = ["tests/spsc_queue.rs"],
+    deps = [":bring"],
+    visibility = ["PUBLIC"],
+)

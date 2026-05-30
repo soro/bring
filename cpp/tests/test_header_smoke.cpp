@@ -1,5 +1,6 @@
 #include "bring/optimized_broadcast_buffer.hpp"
 #include "bring/optimized_broadcast_queue.hpp"
+#include "bring/optimized_broadcast_queue_spsc_experiment.hpp"
 
 #include <cassert>
 #include <cstring>
@@ -17,6 +18,17 @@ int main()
         assert(value != nullptr);
         assert(*value == 42);
         assert(subscriber.poll() == nullptr);
+    }
+
+    {
+        auto endpoints = BroadcastQueueSpscExperiment<int, 32, 4>::create_endpoints();
+
+        assert(endpoints.writer->try_emplace(42));
+
+        int *value = endpoints.reader->poll();
+        assert(value != nullptr);
+        assert(*value == 42);
+        assert(endpoints.reader->poll() == nullptr);
     }
 
     {

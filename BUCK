@@ -1,17 +1,21 @@
-cxx_library(
+alias(
     name = "bring",
-    exported_headers = {
-        "bring/optimized_broadcast_buffer.hpp": "include/bring/optimized_broadcast_buffer.hpp",
-        "bring/optimized_broadcast_queue.hpp": "include/bring/optimized_broadcast_queue.hpp",
-        "bring/optimized_broadcast_queue_2.hpp": "include/bring/optimized_broadcast_queue_2.hpp",
-    },
-    header_namespace = "",
+    actual = "//cpp:bring",
     visibility = ["PUBLIC"],
 )
 
-cxx_binary(
+alias(
     name = "header_smoke",
-    srcs = ["tests/test_header_smoke.cpp"],
-    compiler_flags = ["-std=c++23"],
-    deps = [":bring"],
+    actual = "//cpp:header_smoke",
+)
+
+alias(
+    name = "rust-bring",
+    actual = "//rust/bring:bring",
+    visibility = ["PUBLIC"],
+)
+
+alias(
+    name = "rust-tests",
+    actual = "//rust/bring:spsc_queue_test",
 )

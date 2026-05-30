@@ -234,11 +234,28 @@ where
 {
     #[inline(always)]
     pub fn try_write(&mut self, value: T) -> bool {
-        let Some(slot) = self.try_allocate() else {
+        if self.pos == self.reader_segment_limit && !self.handle_segment_transition() {
             return false;
-        };
+        }
 
-        slot.write(value);
+        let pos = self.pos;
+        let ptr = self.state.buffer[pos & SpscQueue::<T, SIZE, READER_SEGMENTS>::MASK].get_write();
+
+        #[cfg(feature = "loom")]
+        {
+            // SAFETY: the current writer endpoint has exclusive write access
+            // to this reserved slot until commit_write publishes it.
+            unsafe { ptr.deref().write(value) };
+        }
+
+        #[cfg(not(feature = "loom"))]
+        {
+            // SAFETY: the current writer endpoint has exclusive write access
+            // to this reserved slot until commit_write publishes it.
+            unsafe { (*ptr).write(value) };
+        }
+
+        self.commit_write(pos + 1);
         true
     }
 
@@ -383,7 +400,38 @@ where
 
     #[inline(always)]
     pub fn poll(&mut self) -> Option<T> {
-        self.poll_view().map(|view| *view)
+        if self.pos >= self.cached_limit {
+            let write_limit = self.state.write_pos.load(Ordering::Acquire);
+            if write_limit > self.pos {
+                self.cached_limit = write_limit;
+            } else {
+                return None;
+            }
+        }
+
+        if self.pos == self.reader_segment_boundary {
+            self.handle_segment_transition();
+        }
+
+        let ptr =
+            self.state.buffer[self.pos & SpscQueue::<T, SIZE, READER_SEGMENTS>::MASK].get_read();
+
+        let value = {
+            #[cfg(feature = "loom")]
+            {
+                // SAFETY: poll only reads below the acquire-loaded write position.
+                unsafe { *ptr.deref().assume_init_ref() }
+            }
+
+            #[cfg(not(feature = "loom"))]
+            {
+                // SAFETY: poll only reads below the acquire-loaded write position.
+                unsafe { *(*ptr).assume_init_ref() }
+            }
+        };
+
+        self.pos += 1;
+        Some(value)
     }
 
     #[inline(always)]

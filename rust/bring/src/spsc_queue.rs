@@ -30,6 +30,27 @@ mod sync {
 
 use sync::{Arc, AtomicUsize, Ordering, UnsafeCell};
 
+// Match crossbeam/rtrb's conservative x86_64 cache padding. On modern Intel
+// cores, adjacent-line prefetch can make 64-byte isolation insufficient.
+#[repr(C, align(128))]
+struct CachePadded<T> {
+    value: T,
+}
+
+impl<T> CachePadded<T> {
+    const fn new(value: T) -> Self {
+        Self { value }
+    }
+}
+
+impl<T> Deref for CachePadded<T> {
+    type Target = T;
+
+    fn deref(&self) -> &Self::Target {
+        &self.value
+    }
+}
+
 pub struct SpscQueue<T, const SIZE: usize, const READER_SEGMENTS: usize = 4> {
     state: Arc<State<T, SIZE, READER_SEGMENTS>>,
 }
@@ -77,10 +98,11 @@ pub struct ReadView<'a, T, const SIZE: usize, const READER_SEGMENTS: usize = 4> 
     ptr: sync::ConstPtr<MaybeUninit<T>>,
 }
 
+#[repr(C)]
 struct State<T, const SIZE: usize, const READER_SEGMENTS: usize> {
     buffer: [Slot<T>; SIZE],
-    reader_counts: [AtomicUsize; READER_SEGMENTS],
-    write_pos: AtomicUsize,
+    reader_counts: [CachePadded<AtomicUsize>; READER_SEGMENTS],
+    write_pos: CachePadded<AtomicUsize>,
 }
 
 struct Slot<T> {
@@ -132,9 +154,9 @@ impl<T, const SIZE: usize, const READER_SEGMENTS: usize> State<T, SIZE, READER_S
         Self {
             buffer: core::array::from_fn(|_| Slot::new()),
             reader_counts: core::array::from_fn(|index| {
-                AtomicUsize::new(if index == 0 { 1 } else { 0 })
+                CachePadded::new(AtomicUsize::new(if index == 0 { 1 } else { 0 }))
             }),
-            write_pos: AtomicUsize::new(0),
+            write_pos: CachePadded::new(AtomicUsize::new(0)),
         }
     }
 }
@@ -533,5 +555,40 @@ impl<T, const SIZE: usize, const READER_SEGMENTS: usize> core::fmt::Debug
             .field("size", &SIZE)
             .field("reader_segments", &READER_SEGMENTS)
             .finish_non_exhaustive()
+    }
+}
+
+#[cfg(all(test, not(feature = "loom")))]
+mod layout_tests {
+    use super::*;
+    use core::mem::{align_of, size_of};
+
+    #[test]
+    fn shared_atomic_fields_are_cache_padded() {
+        assert_eq!(align_of::<CachePadded<AtomicUsize>>(), 128);
+        assert_eq!(size_of::<CachePadded<AtomicUsize>>(), 128);
+    }
+
+    #[test]
+    fn state_places_reader_counts_and_write_pos_on_distinct_lines() {
+        let state = State::<u64, 16, 4>::new();
+        let line = align_of::<CachePadded<AtomicUsize>>();
+
+        let count0 = &state.reader_counts[0] as *const _ as usize;
+        let count1 = &state.reader_counts[1] as *const _ as usize;
+        let count2 = &state.reader_counts[2] as *const _ as usize;
+        let count3 = &state.reader_counts[3] as *const _ as usize;
+        let write_pos = &state.write_pos as *const _ as usize;
+
+        assert_eq!(count0 % line, 0);
+        assert_eq!(count1 % line, 0);
+        assert_eq!(count2 % line, 0);
+        assert_eq!(count3 % line, 0);
+        assert_eq!(write_pos % line, 0);
+
+        assert_eq!(count1 - count0, line);
+        assert_eq!(count2 - count1, line);
+        assert_eq!(count3 - count2, line);
+        assert_eq!(write_pos - count3, line);
     }
 }

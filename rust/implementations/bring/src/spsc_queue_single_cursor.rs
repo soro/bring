@@ -1,3 +1,4 @@
+use core::marker::PhantomData;
 use core::mem::MaybeUninit;
 use core::ops::Deref;
 
@@ -91,11 +92,11 @@ pub struct WriteSlot<'a, T, const SIZE: usize, const READER_SEGMENTS: usize = 4>
 }
 
 pub struct ReadView<'a, T, const SIZE: usize, const READER_SEGMENTS: usize = 4> {
-    reader: &'a mut Reader<T, SIZE, READER_SEGMENTS>,
     #[cfg(feature = "loom")]
-    ptr: Option<sync::ConstPtr<MaybeUninit<T>>>,
+    ptr: sync::ConstPtr<MaybeUninit<T>>,
     #[cfg(not(feature = "loom"))]
     ptr: sync::ConstPtr<MaybeUninit<T>>,
+    _lifetime: PhantomData<&'a T>,
 }
 
 #[repr(C)]
@@ -422,13 +423,8 @@ where
 
     #[inline(always)]
     pub fn poll(&mut self) -> Option<T> {
-        if self.pos >= self.cached_limit {
-            let write_limit = self.state.write_pos.load(Ordering::Acquire);
-            if write_limit > self.pos {
-                self.cached_limit = write_limit;
-            } else {
-                return None;
-            }
+        if !self.has_available_item() {
+            return None;
         }
 
         if self.pos == self.reader_segment_boundary {
@@ -456,15 +452,17 @@ where
         Some(value)
     }
 
+    /// Returns a transient view into the next readable slot.
+    ///
+    /// This advances the reader position immediately. The segment containing
+    /// the returned value is still protected until a later poll crosses the
+    /// segment boundary, so there is no per-view drop work. Safe Rust keeps the
+    /// view tied to this reader borrow; callers using unsafe escape hatches
+    /// must finish processing it before polling again.
     #[inline(always)]
     pub fn poll_view(&mut self) -> Option<ReadView<'_, T, SIZE, READER_SEGMENTS>> {
-        if self.pos >= self.cached_limit {
-            let write_limit = self.state.write_pos.load(Ordering::Acquire);
-            if write_limit > self.pos {
-                self.cached_limit = write_limit;
-            } else {
-                return None;
-            }
+        if !self.has_available_item() {
+            return None;
         }
 
         if self.pos == self.reader_segment_boundary {
@@ -473,20 +471,29 @@ where
 
         let ptr =
             self.state.buffer[self.pos & SpscQueue::<T, SIZE, READER_SEGMENTS>::MASK].get_read();
+        self.pos += 1;
+
         Some(ReadView {
-            reader: self,
-            #[cfg(feature = "loom")]
-            ptr: Some(ptr),
-            #[cfg(not(feature = "loom"))]
             ptr,
+            _lifetime: PhantomData,
         })
     }
 }
 
 impl<T, const SIZE: usize, const READER_SEGMENTS: usize> Reader<T, SIZE, READER_SEGMENTS> {
     #[inline(always)]
-    fn advance_after_view(&mut self) {
-        self.pos += 1;
+    fn has_available_item(&mut self) -> bool {
+        if self.pos < self.cached_limit {
+            return true;
+        }
+
+        let write_limit = self.state.write_pos.load(Ordering::Acquire);
+        if write_limit > self.pos {
+            self.cached_limit = write_limit;
+            return true;
+        }
+
+        false
     }
 
     #[inline]
@@ -513,10 +520,9 @@ where
     fn deref(&self) -> &Self::Target {
         #[cfg(feature = "loom")]
         {
-            let ptr = self.ptr.as_ref().expect("read view already consumed");
             // SAFETY: poll_view only creates a view for an initialized slot
             // below the acquire-loaded write position.
-            unsafe { (*ptr).deref().assume_init_ref() }
+            unsafe { self.ptr.deref().assume_init_ref() }
         }
 
         #[cfg(not(feature = "loom"))]
@@ -525,19 +531,6 @@ where
             // below the acquire-loaded write position.
             unsafe { (*self.ptr).assume_init_ref() }
         }
-    }
-}
-
-impl<T, const SIZE: usize, const READER_SEGMENTS: usize> Drop
-    for ReadView<'_, T, SIZE, READER_SEGMENTS>
-{
-    #[inline]
-    fn drop(&mut self) {
-        #[cfg(feature = "loom")]
-        {
-            let _ = self.ptr.take();
-        }
-        self.reader.advance_after_view();
     }
 }
 

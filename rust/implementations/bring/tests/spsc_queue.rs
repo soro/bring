@@ -8,6 +8,8 @@ fn derived_constants_are_computed_from_const_generics() {
     assert_eq!(Queue::READER_SEGMENT_SIZE, 4_096);
     assert_eq!(Queue::READER_SEGMENT_MASK, 3);
     assert_eq!(Queue::READER_SEGMENT_SHIFT, 12);
+    assert_eq!(Queue::WRITE_BLOCK_SIZE_VALUE, 64);
+    assert_eq!(Queue::WRITE_BLOCK_MASK, 63);
     Queue::validate_parameters();
 }
 
@@ -50,7 +52,7 @@ fn writer_first_creation_preserves_a_full_initial_ring() {
 
 #[cfg(not(feature = "loom"))]
 #[test]
-fn read_view_releases_segment_when_boundary_view_is_dropped() {
+fn read_view_releases_segment_on_next_poll_after_boundary() {
     let endpoints = SpscQueue::<usize, 4, 2>::create_endpoints();
     let mut writer = endpoints.writer;
     let mut reader = endpoints.reader;
@@ -72,6 +74,8 @@ fn read_view_releases_segment_when_boundary_view_is_dropped() {
     assert!(!writer.try_write(4));
     drop(second);
 
+    // The second poll advanced the reader to the segment boundary, but the
+    // segment is released only when the next poll performs the transition.
     assert!(!writer.try_write(4));
     let third = reader.poll_view().unwrap();
     assert_eq!(*third, 2);

@@ -6,4 +6,5 @@ project(
   DESCRIPTION "Low-latency queue experiments"
   LANGUAGES CXX)
 
+include(CTest)
 add_subdirectory(cpp)

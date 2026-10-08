@@ -21,7 +21,7 @@ target_compile_features(bring INTERFACE cxx_std_23)
 target_include_directories(
   bring
   INTERFACE
-    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/implementations/include>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 
 function(bring_enable_warnings target)
@@ -41,7 +41,7 @@ install(
   EXPORT bringTargets)
 
 install(
-  DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/include/
+  DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/implementations/include/
   DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 
 configure_package_config_file(
@@ -70,4 +70,9 @@ include(CTest)
 if(BRING_BUILD_TESTS)
   enable_testing()
   add_subdirectory(tests)
+endif()
+
+option(BRING_BUILD_BENCHMARKS "Build standalone SPSC probes" OFF)
+if(BRING_BUILD_BENCHMARKS)
+  add_subdirectory(benchmarks)
 endif()

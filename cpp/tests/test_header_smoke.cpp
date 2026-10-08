@@ -1,34 +1,49 @@
 #include "bring/optimized_broadcast_buffer.hpp"
 #include "bring/optimized_broadcast_queue.hpp"
 #include "bring/optimized_broadcast_queue_spsc_experiment.hpp"
+#include "bring/spsc_queue.hpp"
 
-#include <cassert>
+#include <cstdlib>
 #include <cstring>
+
+static void require(bool condition)
+{
+    if (!condition)
+        std::abort();
+}
 
 int main()
 {
+    {
+        auto [writer, reader] = bring::SpscQueue<int, 32>::create();
+        if (!writer.try_write(42))
+            return 1;
+        int value = 0;
+        if (!reader.try_read(value) || value != 42)
+            return 1;
+    }
     {
         auto instance = BroadcastQueue<int, 32, 4>::create();
 
         auto subscriber = instance.queue->subscribe();
 
-        assert(instance.writer->try_emplace(42));
+        require(instance.writer->try_emplace(42));
 
         int *value = subscriber.poll();
-        assert(value != nullptr);
-        assert(*value == 42);
-        assert(subscriber.poll() == nullptr);
+        require(value != nullptr);
+        require(*value == 42);
+        require(subscriber.poll() == nullptr);
     }
 
     {
         auto endpoints = BroadcastQueueSpscExperiment<int, 32, 4>::create_endpoints();
 
-        assert(endpoints.writer->try_emplace(42));
+        require(endpoints.writer->try_emplace(42));
 
         int *value = endpoints.reader->poll();
-        assert(value != nullptr);
-        assert(*value == 42);
-        assert(endpoints.reader->poll() == nullptr);
+        require(value != nullptr);
+        require(*value == 42);
+        require(endpoints.reader->poll() == nullptr);
     }
 
     {
@@ -38,14 +53,14 @@ int main()
 
         {
             auto guard = buffer.allocate(sizeof(message));
-            assert(guard.has_value());
+            require(guard.has_value());
             std::memcpy(guard->data(), message, sizeof(message));
         }
 
         auto value = subscriber.poll();
-        assert(value.has_value());
-        assert(value->size() == sizeof(message));
-        assert(std::memcmp(value->data(), message, sizeof(message)) == 0);
+        require(value.has_value());
+        require(value->size() == sizeof(message));
+        require(std::memcmp(value->data(), message, sizeof(message)) == 0);
     }
 
     return 0;

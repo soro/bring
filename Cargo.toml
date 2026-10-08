@@ -1,3 +1,4 @@
 [workspace]
-members = ["rust/bring"]
-resolver = "2"
+members = ["rust/implementations/bring", "rust/benchmarks"]
+default-members = ["rust/implementations/bring"]
+resolver = "3"

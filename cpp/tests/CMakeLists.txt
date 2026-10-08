@@ -1,4 +1,5 @@
 include(FetchContent)
+find_package(Threads REQUIRED)
 
 find_package(GTest CONFIG QUIET)
 if(NOT GTest_FOUND)
@@ -23,13 +24,15 @@ endif()
 
 function(bring_add_test target source)
   add_executable(${target} ${source})
-  target_link_libraries(${target} PRIVATE bring::bring ${BRING_GTEST_TARGET} ${BRING_GTEST_MAIN_TARGET})
+  target_link_libraries(${target} PRIVATE bring::bring ${BRING_GTEST_TARGET} ${BRING_GTEST_MAIN_TARGET} Threads::Threads)
   bring_enable_warnings(${target})
   add_test(NAME ${target} COMMAND ${target})
 endfunction()
 
 bring_add_test(test_optimized_broadcast_queue test_optimized_broadcast_queue.cpp)
 bring_add_test(test_optimized_broadcast_queue_spsc_experiment test_optimized_broadcast_queue_spsc_experiment.cpp)
+bring_add_test(test_spsc_queue test_spsc_queue.cpp)
+set_tests_properties(test_spsc_queue PROPERTIES TIMEOUT 90)
 bring_add_test(test_optimized_broadcast_queue_2 test_optimized_broadcast_queue_2.cpp)
 bring_add_test(test_optimized_broadcast_buffer test_optimized_broadcast_buffer.cpp)
 

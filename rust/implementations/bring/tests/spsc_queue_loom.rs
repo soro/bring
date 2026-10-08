@@ -131,7 +131,7 @@ fn writer_cannot_lap_unread_reader() {
 }
 
 #[test]
-fn live_read_view_keeps_segment_protected() {
+fn read_view_releases_segment_on_next_poll_after_boundary() {
     check(|| {
         let endpoints = SpscQueue::<Payload, 4, 2>::create_endpoints();
         let mut writer = endpoints.writer;

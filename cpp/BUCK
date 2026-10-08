@@ -1,10 +1,8 @@
 cxx_library(
     name = "bring",
     exported_headers = {
-        "bring/optimized_broadcast_buffer.hpp": "include/bring/optimized_broadcast_buffer.hpp",
-        "bring/optimized_broadcast_queue.hpp": "include/bring/optimized_broadcast_queue.hpp",
-        "bring/optimized_broadcast_queue_2.hpp": "include/bring/optimized_broadcast_queue_2.hpp",
-        "bring/optimized_broadcast_queue_spsc_experiment.hpp": "include/bring/optimized_broadcast_queue_spsc_experiment.hpp",
+        path[len("implementations/include/"):]: path
+        for path in glob(["implementations/include/**/*.hpp"])
     },
     header_namespace = "",
     visibility = ["PUBLIC"],

@@ -1,6 +1,7 @@
 #include "bring/optimized_broadcast_buffer.hpp"
 #include "bring/optimized_broadcast_queue.hpp"
 #include "bring/optimized_broadcast_queue_spsc_experiment.hpp"
+#include "bring/spmc_queue.hpp"
 #include "bring/spsc_queue.hpp"
 
 #include <cstdlib>
@@ -14,6 +15,14 @@ static void require(bool condition)
 
 int main()
 {
+    {
+        auto [writer, subscriptions] = bring::SpmcQueue<int, 32>::create();
+        auto reader = subscriptions.try_subscribe();
+        require(reader.has_value());
+        require(writer.try_write(42));
+        int value = 0;
+        require(reader->try_read(value) && value == 42);
+    }
     {
         auto [writer, reader] = bring::SpscQueue<int, 32>::create();
         if (!writer.try_write(42))

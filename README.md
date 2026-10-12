@@ -8,13 +8,14 @@ C++23 and Rust queue experiments, tests, and benchmarks in one workspace.
 cpp/
   implementations/include/bring/
     spsc_queue.hpp              # SPSC implementation with eight publication banks by default
+    spmc_queue.hpp              # broadcast candidate with protected reader admission
     experimental/               # original C++ implementations, preserved
     optimized_*.hpp             # compatibility includes for the original headers
   tests/
   benchmarks/
     spsc_probe.cpp              # deterministic instruction / threaded transfer probe
     spsc_codegen.cpp            # stable entry points for assembly inspection
-    comparisons/                # imported historical comparative benchmarks
+    comparisons/                # shared broadcast runner and historical comparisons
 rust/
   implementations/bring/        # library crate: dual, single, and block-array experiments
   benchmarks/                   # comparative benchmark crate
@@ -55,6 +56,10 @@ See [the SPSC design and API](docs/spsc_queue.md) for callback lifetimes,
 reclamation granularity, and banked publication. No new queue operation spins,
 yields, sleeps, or executes a pause instruction.
 
+The [SPMC broadcast candidate](docs/spmc_queue.md) combines coarse/fine publication
+with segment pins and protected registration. It includes the review of the older
+experiments, the concurrency argument, API contracts, and assembly observations.
+
 ## Probes and benchmarks
 
 ```sh
@@ -71,8 +76,19 @@ plain retries. Optional `--writer-cpu N --reader-cpu N` affinity settings fail
 explicitly if unavailable. There is no pacing or simulated consumer work.
 
 See [probe instructions and publication costs](docs/spsc_queue.md#assembly-and-probes).
-Historical comparison workloads have different payload-consumption and waiting
-policies; they are retained as experiments, not used to choose the new defaults.
+The [broadcast harness](docs/benchmarks/BROADCAST_HARNESS.md) now uses fixed message
+counts, complete draining, full-payload checksums, checked explicit affinity, and
+manual elapsed timing. Separate validation builds check every delivery. It includes
+the current SPMC candidate with two/four/eight segments and the historical
+broadcast comparisons. The older Folly/BBQ/SPSC workloads retain their different
+consumption and waiting policies and should not be compared directly.
+
+The [publication comparison](docs/benchmarks/SPSC_PUBLICATION_COMPARISON.md)
+reviews those workloads and evaluates an experimental two-position publisher
+against eight banks and a single-position control. `spsc_compare` and its
+separate validation/diagnostic executable support matched geometry, independent
+client work, bursts, payload sizes, and batch APIs. The Python runner preserves
+shuffled repetitions and environment details; the production queue is unchanged.
 
 To build the imported C++ comparison executables, install Google Benchmark or
 supply dependency checkouts. Existing sibling dependencies can be reused:

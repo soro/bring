@@ -1,3 +1,4 @@
+#include "bring/experimental/dual_cursor_spsc_queue.hpp"
 #include "bring/spsc_queue.hpp"
 
 #include <cstdint>
@@ -7,7 +8,13 @@ struct Payload
     std::uint64_t words[8];
 };
 
-using Queue = bring::SpscQueue<Payload, 16384, 4, 4>;
+#ifndef BRING_SPSC_BLOCK_SIZE
+#define BRING_SPSC_BLOCK_SIZE 4
+#endif
+
+using Queue = bring::SpscQueue<Payload, 16384, 4, BRING_SPSC_BLOCK_SIZE>;
+using Dual = bring::experimental::DualCursorSpscQueue<Payload, 16384, 4, BRING_SPSC_BLOCK_SIZE>;
+using Single = bring::SpscQueue<Payload, 16384, 4, BRING_SPSC_BLOCK_SIZE, 1>;
 
 extern "C"
 {
@@ -25,3 +32,25 @@ extern "C"
             });
     }
 }
+
+// Matched one-word consumption for the publication comparison. The original
+// spsc_read above deliberately retains its full-payload checksum workload.
+#define BRING_COMPARISON_PROBES(Name, Type)                                                        \
+    extern "C" bool Name##_write(Type::Writer &writer, const Payload &value) noexcept              \
+    {                                                                                              \
+        return writer.try_write(value);                                                            \
+    }                                                                                              \
+    extern "C" bool Name##_read(Type::Reader &reader, std::uint64_t &sum) noexcept                 \
+    {                                                                                              \
+        return reader.try_consume([&](const Payload &value) noexcept { sum += value.words[0]; });  \
+    }                                                                                              \
+    extern "C" std::size_t Name##_write_batch(Type::Writer &writer,                                \
+                                              std::span<const Payload> values) noexcept            \
+    {                                                                                              \
+        return writer.write_batch(values);                                                         \
+    }
+
+BRING_COMPARISON_PROBES(banked, Queue)
+BRING_COMPARISON_PROBES(dual, Dual)
+BRING_COMPARISON_PROBES(single, Single)
+#undef BRING_COMPARISON_PROBES

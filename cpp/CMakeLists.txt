@@ -72,7 +72,7 @@ if(BRING_BUILD_TESTS)
   add_subdirectory(tests)
 endif()
 
-option(BRING_BUILD_BENCHMARKS "Build standalone SPSC probes" OFF)
+option(BRING_BUILD_BENCHMARKS "Build standalone queue probes" OFF)
 if(BRING_BUILD_BENCHMARKS)
   add_subdirectory(benchmarks)
 endif()

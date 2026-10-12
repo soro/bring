@@ -1,4 +1,8 @@
-Here is a comprehensive technical specification and implementation guide for the **Segmented SPMC Broadcast Queue**. You can provide this text directly to a coding model or a developer. It provides the necessary depth to reconstruct the logic, implement the specific optimizations, and verify the concurrency guarantees.
+> Historical proposal. The optimistic registration protocol below is not a safe
+> storage reservation. See [the reviewed SPMC candidate](spmc_queue.md) for the
+> identified races, replacement admission protocol, and its safety argument.
+
+Here is the original technical specification and implementation guide for the **Segmented SPMC Broadcast Queue**, retained as experiment history.
 
 ---
 

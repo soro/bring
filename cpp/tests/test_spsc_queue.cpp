@@ -1,3 +1,4 @@
+#include "bring/experimental/dual_cursor_spsc_queue.hpp"
 #include "bring/spsc_queue.hpp"
 
 #include <array>
@@ -12,7 +13,10 @@ namespace
 {
 template <std::size_t Banks = 8, typename Counter = std::size_t> using Queue = bring::SpscQueue<std::uint64_t, 16, 4, 2, Banks, 64, Counter>;
 
-using Configurations = ::testing::Types<Queue<1>, Queue<2>, Queue<8>, Queue<1, std::uint8_t>, Queue<2, std::uint8_t>, Queue<8, std::uint8_t>>;
+template <std::size_t Block, typename Counter = std::size_t> using DualQueue = bring::experimental::DualCursorSpscQueue<std::uint64_t, 16, 4, Block, 64, Counter>;
+
+using Configurations = ::testing::Types<Queue<1>, Queue<2>, Queue<8>, Queue<1, std::uint8_t>, Queue<2, std::uint8_t>, Queue<8, std::uint8_t>, DualQueue<1>, DualQueue<2>, DualQueue<4>,
+                                        DualQueue<1, std::uint8_t>, DualQueue<2, std::uint8_t>, DualQueue<4, std::uint8_t>>;
 
 template <typename T> class SpscQueueTest : public ::testing::Test
 {

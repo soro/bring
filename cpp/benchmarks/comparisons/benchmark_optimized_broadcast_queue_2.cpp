@@ -1,18 +1,18 @@
-#include "benchmark_common.hpp"
 #include "bring/optimized_broadcast_queue_2.hpp"
+#include "broadcast_adapters.hpp"
+#include "broadcast_benchmark.hpp"
 
-// Define the queue type
-using BenchQueue = BroadcastQueue<TestData, 16384, 4>;
+// This historical template orders block size before reader segment count.
+using Adapter = broadcast_bench::GuardQueueAdapter<BroadcastQueue<broadcast_bench::Payload, 16384, 8, 4>>;
 
-static void BM_Optimized2_WriteOnly(benchmark::State &state) {
-  BM_WriteOnlyThroughput<BenchQueue>(state);
+static void BM_Optimized2_WriteOnly(benchmark::State &state)
+{
+    broadcast_bench::measure<Adapter>(state, 0);
 }
-
-static void BM_Optimized2_MultiReader(benchmark::State &state) {
-  BM_MultiReaderThroughput<BenchQueue>(state);
+static void BM_Optimized2_MultiReader(benchmark::State &state)
+{
+    broadcast_bench::measure<Adapter>(state, state.range(0));
 }
-
-BENCHMARK(BM_Optimized2_WriteOnly)->MinTime(5.0);
-BENCHMARK(BM_Optimized2_MultiReader)->Range(1, 8)->UseRealTime()->MinTime(5.0);
-
+BENCHMARK(BM_Optimized2_WriteOnly)->UseManualTime();
+BENCHMARK(BM_Optimized2_MultiReader)->Apply(broadcast_bench::reader_arguments);
 BENCHMARK_MAIN();

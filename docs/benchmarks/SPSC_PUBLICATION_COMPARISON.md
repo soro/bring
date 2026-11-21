@@ -5,13 +5,11 @@ layout work during the initial runs. Those timings are retained as contended
 exploratory data, not evidence for ranking the designs. Further timed runs are
 deferred. See [assembly findings](SPSC_PUBLICATION_ASSEMBLY.md).
 
-The candidate is `bring::experimental::DualCursorSpscQueue`, compared with the
-committed eight-bank `bring::SpscQueue`. The production queue remains unchanged.
-This experiment changes publication only: identical contiguous payload storage,
-lifetime handling, endpoint ownership, reclamation segments, and API mechanics.
-The experimental header intentionally duplicates that baseline's queue body to
-avoid adding policy machinery to the production API. Keep their differences
-limited to publication until a design is selected.
+The comparison uses `bring::TwoTierSpscQueue` and the eight-bank
+`bring::BankedSpscQueue`. The runner calls them `dual` and `banked`. Older
+assembly and measurement records refer to `bring::experimental::DualCursorSpscQueue`,
+the former name for the two-tier design. Both queues use the same contiguous
+payload layout, endpoint API, and reclamation scheme.
 
 The candidate release-stores the exact position on every commit. If the commit
 crosses one or more logical block boundaries, it release-stores the last completed

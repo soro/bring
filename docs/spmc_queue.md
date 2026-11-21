@@ -1,10 +1,10 @@
-# SPMC broadcast candidate
+# SPMC broadcast queue
 
-`bring::SpmcQueue` is a bounded single-producer broadcast queue: each subscriber
-receives every item in its subscribed suffix. It is not a work-distribution queue.
-The candidate combines the older segment-pin scheme with two publication cursors
-and an explicit admission protocol. The earlier experiments remain historical
-references; the existing SPSC implementations are unchanged.
+`bring::SpmcQueue` is a bounded single-producer broadcast queue. Each subscriber
+receives every item in its subscribed suffix. The queue combines segment pins,
+two publication cursors, and an admission protocol that lets new readers join a
+running producer. Git commit `93763ed` preserves the earlier fixed-size
+experiments and the initial proposal in `docs/segmented_spmc_broadcast_queue.md`.
 
 ## API and storage
 
@@ -212,8 +212,10 @@ and readers access adjacent items. No cursor arrangement removes that cost.
 
 ## Assembly and verification
 
-`cpp/benchmarks/spmc_codegen.cpp` compares stable entry points against the original
-fixed-size experiment using identical 64-byte payloads and geometry. Inspect with:
+`cpp/benchmarks/spmc_codegen.cpp` exposes stable entry points for the current
+SPMC queue with 64-byte payloads. Commit `93763ed` also contains the original
+fixed-size experiment's entry points used for the side-by-side counts below.
+Generate assembly in either checkout with the following commands.
 
 ```sh
 clang++ -std=c++23 -O3 -DNDEBUG -DBRING_CACHE_LINE_SIZE=64 -S -masm=intel \

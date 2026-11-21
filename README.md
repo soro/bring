@@ -1,6 +1,7 @@
 # bring
 
-C++23 and Rust queue experiments, tests, and benchmarks in one workspace.
+C++23 ring queues for single-consumer transfer, broadcast, and multi-consumer
+work sharing. The Rust workspace contains a separate family of SPSC experiments.
 
 ## Layout
 
@@ -10,25 +11,24 @@ cpp/
     spsc_queue.hpp              # both SPSC variants; SpscQueue is the banked variant
     banked_spsc_queue.hpp       # up to eight publication banks
     two_tier_spsc_queue.hpp     # exact and completed-block publication cursors
-    spmc_queue.hpp              # broadcast candidate with protected reader admission
-    experimental/               # historical implementations and both masked MPMC variants
-    optimized_*.hpp             # compatibility includes for the original headers
+    spmc_queue.hpp              # broadcast to every subscribed reader
+    masked_mpmc_queue.hpp       # work sharing with a caller-scheduled reset
+    rotating_masked_mpmc_queue.hpp  # work sharing with automatic ticket rollover
+    experimental/optimized_broadcast_buffer.hpp  # variable-length byte ring
   tests/
   benchmarks/
     spsc_probe.cpp              # deterministic instruction / threaded transfer probe
     spsc_codegen.cpp            # stable entry points for assembly inspection
-    comparisons/                # shared broadcast runner and historical comparisons
+    comparisons/                # shared broadcast runner and external comparisons
 rust/
   implementations/bring/        # library crate: dual, single, and block-array experiments
   benchmarks/                   # comparative benchmark crate
 docs/                          # design and historical measurement notes
 ```
 
-The original C++ include names and Rust module names remain available. The Rust
-implementation sources and their existing local edits were moved without rewriting
-them. Benchmark sources were imported from the sibling `bring-benchmarks` checkout;
-that checkout and its dependency repositories remain intact. New development can
-use this workspace alone. External comparison dependencies are optional.
+Git commit `93763ed` preserves the retired C++ queue experiments, their headers,
+tests, and benchmark adapters. To reproduce an older comparison in a separate
+directory, run `git worktree add --detach ../bring-archive 93763ed`.
 
 ## C++
 
@@ -59,16 +59,22 @@ an exact cursor and a separate completed-block cursor. Both variants publish
 each successful write immediately. See [the SPSC design and API](docs/spsc_queue.md)
 for the publication stride, reclamation granularity, and callback lifetimes.
 
-The [SPMC broadcast candidate](docs/spmc_queue.md) combines coarse/fine publication
-with segment pins and protected registration. It includes the review of the older
-experiments, the concurrency argument, API contracts, and assembly observations.
+The [SPMC broadcast queue](docs/spmc_queue.md) combines coarse and fine publication
+with segment pins. Readers can subscribe while the writer is active. Each
+subscriber receives every item published after its registration point.
 
 The [rotating MPMC queue](docs/rotating-mpmc/README.md) distributes each item
 to one consumer. Its two claim cursors assign tickets, while per-endpoint
 completion masks let workers discover several ready or reusable slots in one
 scan. It publishes each item individually and handles ticket rollover internally.
-The [original masked MPMC queue](docs/masked_mpmc_queue.md) uses the same
+The [masked MPMC queue with explicit reset](docs/masked_mpmc_queue.md) uses the same
 storage scheme and lets the application schedule a reset during a drain.
+When migrating from the experimental headers, drop `experimental/` from both
+include paths and use `bring::MaskedMpmcQueue` or `bring::RotatingMaskedMpmcQueue`.
+
+The [variable-length byte ring](cpp/implementations/include/bring/experimental/optimized_broadcast_buffer.hpp)
+is retained for future work on broadcasting variable-size records. Its tests and
+benchmark are available, along with the [known issues with record framing and slot reuse](docs/spmc_queue.md#what-was-unsafe-in-the-earlier-experiments).
 
 ## Probes and benchmarks
 
@@ -86,12 +92,12 @@ plain retries. Optional `--writer-cpu N --reader-cpu N` affinity settings fail
 explicitly if unavailable. There is no pacing or simulated consumer work.
 
 See [probe instructions and publication costs](docs/spsc_queue.md#assembly-and-probes).
-The [broadcast harness](docs/benchmarks/BROADCAST_HARNESS.md) now uses fixed message
-counts, complete draining, full-payload checksums, checked explicit affinity, and
-manual elapsed timing. Separate validation builds check every delivery. It includes
-the current SPMC candidate with two/four/eight segments and the historical
-broadcast comparisons. The older Folly/BBQ/SPSC workloads retain their different
-consumption and waiting policies and should not be compared directly.
+The [broadcast harness](docs/benchmarks/BROADCAST_HARNESS.md) uses fixed message
+counts, complete draining, full-payload checksums, explicit CPU affinity, and
+manual elapsed timing. Separate validation builds check every delivery. The SPMC
+cases cover two, four, and eight reclamation segments. The optional Disruptor
+adapter uses the same workload. The Folly/BBQ SPSC comparisons use their own
+consumption and waiting policies.
 
 The [publication comparison](docs/benchmarks/SPSC_PUBLICATION_COMPARISON.md)
 reviews those workloads and evaluates the two-tier publisher
@@ -131,8 +137,9 @@ cargo run --release -p bring-benchmarks-rust --bin benchmark_spsc -- \
 ```
 
 The default Cargo member is the library. `--workspace` includes the benchmark
-crate. The Rust benchmark retains its original consumer-work and waiting options;
-historical measurements live under `docs/benchmarks/`.
+crate. The Rust benchmark compares a single publication cursor, a fine and a
+coarse cursor, and an array of per-block cursors. All three Rust queues run in
+threaded and same-thread cases alongside `rtrb`.
 
 ## Buck2
 

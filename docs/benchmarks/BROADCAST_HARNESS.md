@@ -1,11 +1,10 @@
 # Broadcast comparison harness
 
 The broadcast executables use one runner in
-`cpp/benchmarks/comparisons/broadcast_harness.hpp`. It covers the current SPMC
-queue, both historical fixed-entry broadcast queues, the historical byte buffer,
-and the optional Disruptor comparison. The older Folly/BBQ/SPSC comparison
-executable retains its existing workload and is not comparable to these results.
-No queue implementation is changed by the harness.
+`cpp/benchmarks/comparisons/broadcast_harness.hpp`. The SPMC queue and optional
+Disruptor comparison run the workload described below. Git commit `93763ed`
+also contains the historical fixed-entry broadcast queue adapters used for
+earlier measurements. The Folly/BBQ/SPSC executable uses a different workload.
 
 ## Workload and timing
 
@@ -120,10 +119,11 @@ The current SPMC cases hold publication blocks at eight entries and cover:
 The 32K/two-segment case has 16K conservative backlog capacity versus 12K for
 16K/four segments; it is a larger-headroom comparison, not an exact match.
 
-Both historical fixed-entry queues now explicitly use 16K entries, four reader
-segments, and eight-entry publication blocks. Their template parameter orders
-differ, so these are specified separately. Previous results used different block
-sizes as well as the flawed old workload and cannot be directly compared.
+At commit `93763ed`, both historical fixed-entry queues used 16K entries,
+four reader segments, and eight-entry publication blocks. To build those
+targets, use `git worktree add --detach ../bring-archive 93763ed` and follow
+the build instructions in that checkout. Earlier runs used different block
+sizes and an older workload.
 
 The byte buffer retains its 2 MiB allocation and four segments. Record headers
 and padding make its capacity different from the fixed-entry rings. Its reader

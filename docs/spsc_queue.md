@@ -1,19 +1,40 @@
 # SPSC queue implementation notes
 
-The new implementation is `cpp/implementations/include/bring/spsc_queue.hpp`.
-The earlier implementations live in `experimental/` and are unchanged. This is an
-SPSC queue: reclamation relies on exactly one reader and must be redesigned before
-using it as SPMC or broadcast.
+`#include <bring/spsc_queue.hpp>` provides two bounded queues with the same
+single-producer, single-consumer endpoint API. Choose the publication scheme by type.
+
+| Queue | Individual header | Shared publication metadata |
+| --- | --- | --- |
+| `bring::BankedSpscQueue` | [banked_spsc_queue.hpp](../cpp/implementations/include/bring/banked_spsc_queue.hpp) | One cache line per bank, up to eight banks |
+| `bring::TwoTierSpscQueue` | [two_tier_spsc_queue.hpp](../cpp/implementations/include/bring/two_tier_spsc_queue.hpp) | Two cache lines, one for the exact end and one for the completed-block end |
+
+`bring::SpscQueue` is an alias for the banked type. The earlier
+`bring::experimental::DualCursorSpscQueue` name and header forward to the
+two-tier type. Both queues use a separate cache line for reader reclamation.
 
 ## API and ownership
 
-`SpscQueue<T, Capacity, ReaderSegments, PublicationBlock, PublicationBanks,
-CacheLine, Counter>::create()` returns two move-only, cache-aligned
+`SpscQueue<T, Capacity>::create()` returns two move-only, cache-aligned
 endpoints by value. There are no public constructors or accessors for making more
 participants. Each endpoint can be transferred between threads when idle, but only
 one thread may operate on a given endpoint at a time. Moving requires the usual
 external synchronization between those threads. Do not operate on moved-from
 endpoints.
+
+Pass the same compile-time options to either queue when comparing publication schemes.
+
+```cpp
+constexpr bring::QueueOptions options{.reclamation_segments = 2, .publication_block = 8};
+using Banked = bring::BankedSpscQueue<int, 1024, options>;
+using TwoTier = bring::TwoTierSpscQueue<int, 1024, options>;
+```
+
+Capacity is a power of two of at least two items. The default segment count
+is four, or two for a two-slot queue. The default publication block contains
+64 items or one reclamation segment, whichever is smaller. Zero in either
+field selects its default. Both effective sizes must be powers of two.
+Code using the former positional tuning arguments must migrate to named
+options. Rebuild translation units that exchange endpoints together.
 
 The endpoints share one allocation holding metadata and payload. The shared
 ownership count changes during creation, moves that replace an existing endpoint,
@@ -57,7 +78,7 @@ copies into an already live object. Copy source and destination must not overlap
 
 ## Layout and ordinary operations
 
-`CacheLine` is an explicit template argument, defaulting to 64 bytes. This avoids
+`QueueOptions::cache_line_size` defaults to 64 bytes. This avoids
 compiler-tuning-dependent public layouts. Use a consistent configuration across
 translation units. A machine with a larger coherence line needs a matching value
 for the stated isolation guarantees; 128 is supported.
@@ -69,7 +90,7 @@ Writer positions and cached permission are stored in the writer endpoint. Reader
 positions and cached bounds are stored in the reader endpoint.
 
 The payload is one contiguous array, with its base aligned to
-`max(CacheLine, alignof(T))`. It occupies exactly `Capacity * sizeof(T)` bytes,
+`max(cache_line_size, alignof(T))`. It occupies exactly `Capacity * sizeof(T)` bytes,
 regardless of publication block size. There is no padding between elements or
 logical blocks. Adjacent 64-byte records on a 64-byte configuration do not
 straddle lines; smaller or odd-sized records can share lines across logical
@@ -95,13 +116,19 @@ It retains the farther acquired publication frontier across segment transitions.
 
 ## Reclamation and memory ordering
 
-Let `N = Capacity` and `S = Capacity / ReaderSegments`. The reader releases a
+Let `N = Capacity` and `S = Capacity / reclamation_segments`. The reader releases a
 completed segment on its next read operation, even if that operation finds the
 queue empty. It can also call `release()` when it stops at a segment boundary.
 A batch read can cross several segments; after its callback returns, it releases
 all completed segments with one store and recomputes the single-item cached limit.
-The release store follows all callback reads of the released segments. A producer acquire
-load of that cursor permits reuse through `reclaimed + N`.
+The reader's private `pos_` identifies the next item it will read. Its shared
+`State::reclaimed` cursor is the exclusive end of the consumed prefix it has
+released for reuse. The release store follows all callback reads of that prefix.
+After acquiring this cursor the writer can write up to, but excluding, logical
+position `reclaimed + N`. For example, after three reads from a full 16-slot
+ring with four-item segments, the private position is 3 and the shared cursor is
+still 0. After the fourth scalar read, the next read attempt or an explicit
+`release()` can publish 4 and give the writer four slots.
 
 There are no reader pin counts, atomic read-modify-write operations, or producer
 writes to reclamation state. Single-item flow uses one reader release
@@ -121,27 +148,23 @@ these ordering requirements, and payload lines can still be shared when the
 reader catches the producer, including across logical publication boundaries.
 
 Positions use unsigned modular arithmetic. Capacity must be below half the
-counter range, and all geometric parameters are powers of two. A bank value is
-accepted only when its forward modular distance from the reader is in `1..N`;
-older bank publications are treated as unavailable. A batch publishes its full
-initialized prefix into every distinct bank corresponding to a touched logical
-block, with at most `PublicationBanks` stores. Updating these banks also prevents
-stale values from being mistaken for future positions after counter rollover.
-Tests use 8-bit counters across repeated rollover, in addition to native
-counters. The `Counter` parameter exists primarily for exercising that behavior;
-normal use should keep `std::size_t`.
+counter range, and all geometric parameters are powers of two. The reader
+accepts an observed publication end only when its forward modular distance
+from the read position is in `1..N`.
+The public queue uses `std::size_t` positions. Tests also instantiate the
+implementation with 8-bit positions to exercise repeated rollover.
 
 ## Banked publication
 
-Publication uses a fixed array of cache-line-separated counters. The default is
-eight banks when capacity permits it, with a logical publication block of
-`min(64, Capacity / ReaderSegments)`. The bank count and block size remain
-compile-time geometry parameters; there is no publication-policy selector.
+Publication uses a fixed array of cache-line-separated counters. The queue
+derives its bank count as `min(8, Capacity / publication_block)` at compile time.
 
 Each single-item write release-stores its new position into
-`(begin / PublicationBlock) & (PublicationBanks - 1)`. When its cached range is
+`(begin / publication_block) & (bank_count - 1)`. When its cached range is
 exhausted, the reader acquire-loads its corresponding bank. A batch stores its
 full end position once per distinct touched bank, after initializing all payload.
+Updating the touched banks also keeps a stale publication from appearing to be
+a valid forward position after counter rollover.
 Logical block boundaries do not limit the accepted span.
 
 With eight banks and 64-byte cache lines, publication metadata occupies 512 bytes,
@@ -157,7 +180,25 @@ capacity pressure but does not eliminate these coherence transfers. Eight banks
 balance bounded space with opportunities for isolation; the choice is not a
 guarantee of optimal throughput for every workload.
 
+## Two-tier publication
+
+The writer release-stores the exact end on every commit. If the commit completes
+one or more blocks, it also release-stores the end of the last completed block
+on a separate line. For example, with `publication_block = 8`, a batch moving
+the writer from 6 to 19 publishes an exact end of 19 and a completed end of 16.
+
+When the reader exhausts its cached range it first acquire-loads the completed
+end. If that position is ahead, the reader can consume through that exclusive
+end using its cached publication. Otherwise it acquire-loads the exact end,
+which makes the final partial block readable even when the writer stops.
+Increasing the stride reduces writes to the completed cursor but can increase
+how often a nearby reader falls back to the exact cursor. Publication metadata
+occupies 128 bytes with 64-byte cache lines at any stride.
+
 ## Assembly and probes
+
+The [SPSC experiment notes](spsc_experiments.md) compare singleton publication
+with a dedicated one-item implementation and record the proposed follow-up experiments.
 
 Build the standalone probe with `BRING_BUILD_BENCHMARKS=ON`. For generated
 assembly, from the repository root:

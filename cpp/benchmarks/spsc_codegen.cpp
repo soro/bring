@@ -1,5 +1,5 @@
-#include "bring/experimental/dual_cursor_spsc_queue.hpp"
-#include "bring/spsc_queue.hpp"
+#include "bring/banked_spsc_queue.hpp"
+#include "bring/two_tier_spsc_queue.hpp"
 
 #include <cstdint>
 
@@ -12,9 +12,10 @@ struct Payload
 #define BRING_SPSC_BLOCK_SIZE 4
 #endif
 
-using Queue = bring::SpscQueue<Payload, 16384, 4, BRING_SPSC_BLOCK_SIZE>;
-using Dual = bring::experimental::DualCursorSpscQueue<Payload, 16384, 4, BRING_SPSC_BLOCK_SIZE>;
-using Single = bring::SpscQueue<Payload, 16384, 4, BRING_SPSC_BLOCK_SIZE, 1>;
+constexpr bring::QueueOptions geometry{.reclamation_segments = 4, .publication_block = BRING_SPSC_BLOCK_SIZE};
+using Queue = bring::BankedSpscQueue<Payload, 16384, geometry>;
+using Dual = bring::TwoTierSpscQueue<Payload, 16384, geometry>;
+using Single = bring::detail::BasicSpscQueue<Payload, 16384, geometry, 1>;
 
 extern "C"
 {

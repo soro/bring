@@ -10,7 +10,7 @@ struct Payload
     std::uint64_t words[8];
     explicit Payload(std::uint64_t sequence) noexcept : words{sequence, sequence + 1, sequence + 2, sequence + 3, sequence + 4, sequence + 5, sequence + 6, sequence + 7} {}
 };
-using Queue = bring::SpmcQueue<Payload, 16384, 4, 8>;
+using Queue = bring::SpmcQueue<Payload, 16384, bring::QueueOptions{.reclamation_segments = 4, .publication_block = 8}>;
 using Original = BroadcastQueue<Payload, 16384, 4, 8>;
 
 extern "C" bool spmc_write(Queue::Writer &writer, const Payload &value)

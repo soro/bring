@@ -1,4 +1,4 @@
-#include "bring/spsc_queue.hpp"
+#include "bring/banked_spsc_queue.hpp"
 
 #include <barrier>
 #include <charconv>
@@ -99,7 +99,7 @@ Payload payload(std::uint64_t sequence)
 
 int run(const Config &config)
 {
-    using Q = bring::SpscQueue<Payload, 16384, 4, 4>;
+    using Q = bring::BankedSpscQueue<Payload, 16384, bring::QueueOptions{.publication_block = 4}>;
     auto [writer, reader] = Q::create();
     std::size_t produced = 0;
     std::size_t consumed = 0;

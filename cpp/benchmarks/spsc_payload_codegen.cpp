@@ -1,4 +1,4 @@
-#include "bring/experimental/dual_cursor_spsc_queue.hpp"
+#include "bring/two_tier_spsc_queue.hpp"
 
 #include <cstdint>
 
@@ -45,7 +45,7 @@ using Value = ConstructedPayload;
 #else
 using Value = Payload;
 #endif
-using Queue = bring::experimental::DualCursorSpscQueue<Value, 16384, 4, 4>;
+using Queue = bring::TwoTierSpscQueue<Value, 16384, bring::QueueOptions{.publication_block = 4}>;
 } // namespace
 
 // Assembly probe only: requires a concurrent reader if actually executed.

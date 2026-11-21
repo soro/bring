@@ -171,7 +171,7 @@ TEST_F(BroadcastHarness, InvalidConfigurationFailsBeforeStarting)
 TEST_F(BroadcastHarness, ActualSpmcWrapsWithTwoSegmentsAndDrainsPartialSegment)
 {
     config.messages = 1027;
-    using Queue = bring::SpmcQueue<Payload, 64, 2, 8>;
+    using Queue = bring::SpmcQueue<Payload, 64, bring::QueueOptions{.reclamation_segments = 2, .publication_block = 8}>;
     const auto sample = run<true>([](std::size_t readers) { return SpmcAdapter<Queue>(readers); }, config);
     EXPECT_EQ(sample.written, config.messages);
     for (const auto &reader : sample.readers)

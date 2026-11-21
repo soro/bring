@@ -1,5 +1,5 @@
-#include "bring/experimental/dual_cursor_spsc_queue.hpp"
-#include "bring/spsc_queue.hpp"
+#include "bring/banked_spsc_queue.hpp"
+#include "bring/two_tier_spsc_queue.hpp"
 
 #include <array>
 #include <atomic>
@@ -11,11 +11,19 @@
 
 namespace
 {
-template <std::size_t Banks = 8, typename Counter = std::size_t> using Queue = bring::SpscQueue<std::uint64_t, 16, 4, 2, Banks, 64, Counter>;
+template <std::size_t Banks = 8, typename Counter = std::size_t>
+using Queue = bring::detail::BasicSpscQueue<std::uint64_t, 16, bring::QueueOptions{.reclamation_segments = 4, .publication_block = 2}, Banks, Counter>;
 
-template <std::size_t Block, typename Counter = std::size_t> using DualQueue = bring::experimental::DualCursorSpscQueue<std::uint64_t, 16, 4, Block, 64, Counter>;
+template <std::size_t Block, typename Counter = std::size_t>
+using DualQueue = bring::detail::BasicDualCursorSpscQueue<std::uint64_t, 16, bring::QueueOptions{.reclamation_segments = 4, .publication_block = Block}, Counter>;
 
-using Configurations = ::testing::Types<Queue<1>, Queue<2>, Queue<8>, Queue<1, std::uint8_t>, Queue<2, std::uint8_t>, Queue<8, std::uint8_t>, DualQueue<1>, DualQueue<2>, DualQueue<4>,
+constexpr bring::QueueOptions geometry{.reclamation_segments = 4, .publication_block = 2};
+using Banked = bring::BankedSpscQueue<std::uint64_t, 16, geometry>;
+using TwoTier = bring::TwoTierSpscQueue<std::uint64_t, 16, geometry>;
+static_assert(Banked::publication_metadata_bytes == 8 * geometry.cache_line_size);
+static_assert(TwoTier::publication_metadata_bytes == 2 * geometry.cache_line_size);
+
+using Configurations = ::testing::Types<Queue<1>, Queue<2>, Banked, Queue<1, std::uint8_t>, Queue<2, std::uint8_t>, Queue<8, std::uint8_t>, DualQueue<1>, TwoTier, DualQueue<4>,
                                         DualQueue<1, std::uint8_t>, DualQueue<2, std::uint8_t>, DualQueue<4, std::uint8_t>>;
 
 template <typename T> class SpscQueueTest : public ::testing::Test
@@ -333,13 +341,15 @@ struct OddSize
 
 template <typename T, std::size_t Line> void check_layout()
 {
-    using Q = bring::SpscQueue<T, 32, 4, 4, 4, Line>;
+    constexpr bring::QueueOptions options{.reclamation_segments = 4, .publication_block = 4, .cache_line_size = Line};
+    using Q = bring::detail::BasicSpscQueue<T, 32, options, 4>;
     static_assert(alignof(typename Q::Writer) == Line);
     static_assert(alignof(typename Q::Reader) == Line);
     static_assert(sizeof(typename Q::Writer) % Line == 0);
     static_assert(sizeof(typename Q::Reader) % Line == 0);
     static_assert(Q::payload_storage_bytes == 32 * sizeof(T));
-    static_assert(Q::payload_storage_bytes == bring::SpscQueue<T, 32, 4, 1, 4, Line>::payload_storage_bytes);
+    constexpr bring::QueueOptions single_item_blocks{.reclamation_segments = 4, .publication_block = 1, .cache_line_size = Line};
+    static_assert(Q::payload_storage_bytes == bring::detail::BasicSpscQueue<T, 32, single_item_blocks, 4>::payload_storage_bytes);
     auto endpoints = Q::create();
     EXPECT_EQ(reinterpret_cast<std::uintptr_t>(&endpoints.writer) % Line, 0);
     EXPECT_EQ(reinterpret_cast<std::uintptr_t>(&endpoints.reader) % Line, 0);
@@ -386,7 +396,7 @@ static_assert(std::is_trivially_copyable_v<AssignmentOnly>);
 static_assert(!std::is_implicit_lifetime_v<AssignmentOnly>);
 template <typename W, typename T>
 concept CanWrite = requires(W &w, const T &v) { w.try_write(v); };
-using ConstructedQueue = bring::SpscQueue<AssignmentOnly, 8>;
+using ConstructedQueue = bring::BankedSpscQueue<AssignmentOnly, 8>;
 static_assert(!CanWrite<ConstructedQueue::Writer, AssignmentOnly>);
 static_assert(!std::is_default_constructible_v<ConstructedQueue::Writer>);
 static_assert(!std::is_default_constructible_v<ConstructedQueue::Reader>);

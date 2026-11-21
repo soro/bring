@@ -20,6 +20,13 @@ if (reader && writer.try_emplace(42)) {
 }
 ```
 
+The optional third template argument accepts the same named fields as the
+[SPSC queue](spsc_queue.md#api-and-ownership). For example,
+`SpmcQueue<int, 16384, {.reclamation_segments = 2}>` uses two reclamation
+segments. The default count is four, or two for a two-slot queue. The default
+publication block contains eight items or one segment, whichever is smaller.
+The number of subscribers is determined at runtime.
+
 `Writer` and `Reader` are move-only and individually confined to one thread at a
 time. The copyable `Subscriptions` handle supports concurrent `try_subscribe()`
 calls. A successful registration starts at the committed tail acquired during

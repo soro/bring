@@ -1,3 +1,4 @@
+#include "bring/experimental/dual_cursor_spsc_queue.hpp"
 #include "bring/optimized_broadcast_buffer.hpp"
 #include "bring/optimized_broadcast_queue.hpp"
 #include "bring/optimized_broadcast_queue_spsc_experiment.hpp"
@@ -6,6 +7,7 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <type_traits>
 
 static void require(bool condition)
 {
@@ -13,23 +15,50 @@ static void require(bool condition)
         std::abort();
 }
 
+struct Payload
+{
+    int value;
+    Payload *operator&() = delete;
+    const Payload *operator&() const = delete;
+};
+
+template <typename Writer, typename Reader>
+static void check_two_slot_queue(Writer &writer, Reader &reader)
+{
+    for (int i = 0; i < 4; ++i)
+    {
+        require(writer.try_write(Payload{i}));
+        Payload out{};
+        require(reader.try_read(out) && out.value == i);
+    }
+
+    require(writer.try_write(Payload{42}));
+    require(reader.try_consume([](auto &&value) noexcept
+    {
+        static_assert(std::is_same_v<decltype(value), const Payload &>);
+        require(value.value == 42);
+    }));
+}
+
 int main()
 {
     {
-        auto [writer, subscriptions] = bring::SpmcQueue<int, 32>::create();
+        auto [writer, subscriptions] = bring::SpmcQueue<Payload, 2>::create();
         auto reader = subscriptions.try_subscribe();
         require(reader.has_value());
-        require(writer.try_write(42));
-        int value = 0;
-        require(reader->try_read(value) && value == 42);
+        check_two_slot_queue(writer, *reader);
     }
     {
-        auto [writer, reader] = bring::SpscQueue<int, 32>::create();
-        if (!writer.try_write(42))
-            return 1;
-        int value = 0;
-        if (!reader.try_read(value) || value != 42)
-            return 1;
+        using Banked = bring::BankedSpscQueue<Payload, 2>;
+        static_assert(std::is_same_v<Banked, bring::SpscQueue<Payload, 2>>);
+        auto [writer, reader] = Banked::create();
+        check_two_slot_queue(writer, reader);
+    }
+    {
+        using TwoTier = bring::TwoTierSpscQueue<Payload, 2>;
+        static_assert(std::is_same_v<TwoTier, bring::experimental::DualCursorSpscQueue<Payload, 2>>);
+        auto [writer, reader] = TwoTier::create();
+        check_two_slot_queue(writer, reader);
     }
     {
         auto instance = BroadcastQueue<int, 32, 4>::create();

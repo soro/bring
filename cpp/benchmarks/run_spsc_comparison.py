@@ -14,15 +14,17 @@ import statistics
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[2]
-KEYS = ("mode", "capacity", "payload", "batch", "writer_work", "reader_work", "burst")
+KEYS = ("mode", "capacity", "payload", "batch", "writer_work", "reader_work", "reader_padding", "burst")
 
 
 def workload(**changes):
     return dict(mode="threaded", capacity=16384, payload=64, batch=1,
-                writer_work=0, reader_work=0, burst=1) | changes
+                writer_work=0, reader_work=0, reader_padding=0, burst=1) | changes
 
 
 def workloads(suite):
+    if suite == "block-bounded-queue":
+        return [workload(reader_padding=nops) for nops in (0, 16)]
     if suite == "smoke":
         return [workload(writer_work=w, reader_work=r) for w, r in [(0, 0), (0, 8), (8, 0)]]
     if suite == "work":
@@ -61,9 +63,12 @@ def text_file(path):
 
 
 def metadata(args, binary):
+    include = ROOT / "cpp/implementations/include/bring"
     files = [Path(__file__), ROOT / "cpp/benchmarks/spsc_compare.cpp",
-             ROOT / "cpp/implementations/include/bring/spsc_queue.hpp",
-             ROOT / "cpp/implementations/include/bring/experimental/dual_cursor_spsc_queue.hpp"]
+             ROOT / "cpp/benchmarks/reader_padding.hpp", ROOT / "cpp/benchmarks/comparisons/block_bounded_endpoints.hpp",
+             ROOT / "cpp/benchmarks/comparisons/block_bounded_queue.cmake", include / "spmc_queue.hpp",
+             include / "banked_spsc_queue.hpp", include / "two_tier_spsc_queue.hpp",
+             include / "queue_options.hpp", include / "detail/spsc_access.hpp"]
     cpus = sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else []
     topology = {}
     for cpu in cpus:
@@ -111,7 +116,7 @@ def summarize(rows, output):
         pairs.setdefault(key, {})[row["implementation"]] = row["ns_per_item"]
     ratios = {}
     for key, pair in pairs.items():
-        if len(pair) == 2:
+        if "dual" in pair and "banked" in pair:
             ratios.setdefault(key[:-1], []).append(pair["dual"] / pair["banked"])
     with (output / "paired_ratios.csv").open("w", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=[*KEYS, "block", "median_dual_over_banked", "min_ratio", "max_ratio"])
@@ -125,7 +130,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", default="build/clang-mold-release/cpp/benchmarks/spsc_compare")
     parser.add_argument("--compiler", default="clang++", help="compiler used to build --binary; recorded, not used to rebuild")
-    parser.add_argument("--suite", choices=["smoke", "work", "payload", "capacity", "batch", "bursts", "serial", "all"], default="smoke")
+    parser.add_argument("--suite", choices=["smoke", "work", "payload", "capacity", "batch", "bursts", "serial", "all", "block-bounded-queue"], default="smoke")
     parser.add_argument("--items", type=int, default=5000000)
     parser.add_argument("--repetitions", type=int, default=5)
     parser.add_argument("--seed", type=int, default=20261008)
@@ -133,6 +138,8 @@ def main():
     parser.add_argument("--writer-cpu", type=int, required=True)
     parser.add_argument("--reader-cpu", type=int, required=True)
     parser.add_argument("--blocks", type=int, nargs="+", default=[4, 8, 16, 64])
+    parser.add_argument("--payloads", type=int, nargs="+", choices=[8, 64, 256],
+                        help="payload widths for --suite block-bounded-queue (default: 64 bytes)")
     parser.add_argument("--work-pairs", nargs="+", help="override the work suite with explicit W:R pairs, e.g. 0:0 0:1 0:2")
     parser.add_argument("--timeout", type=float, default=90)
     parser.add_argument("--output", required=True, help="new output directory; existing results are never overwritten")
@@ -142,6 +149,12 @@ def main():
     if not args.blocks or any(b not in [4, 8, 16, 64] for b in args.blocks) or len(set(args.blocks)) != len(args.blocks):
         parser.error("blocks must be distinct members of 4,8,16,64")
     groups = workloads(args.suite)
+    if args.payloads:
+        if args.suite != "block-bounded-queue":
+            parser.error("--payloads requires --suite block-bounded-queue")
+        if len(set(args.payloads)) != len(args.payloads):
+            parser.error("payload widths must be distinct")
+        groups = [group | dict(payload=width) for width in args.payloads for group in groups]
     if args.work_pairs:
         if args.suite != "work":
             parser.error("--work-pairs requires --suite work")
@@ -168,7 +181,11 @@ def main():
         for repetition in range(1, args.repetitions + 1):
             rng.shuffle(groups)
             for group in groups:
-                candidates = [(name, block) for name in ["banked", "dual"] for block in args.blocks] + [("single", 4)]
+                if args.suite == "block-bounded-queue":
+                    implementations = ["banked", "dual", "spmc-one-reader", "block-bounded-queue"]
+                    candidates = list(itertools.product(implementations, args.blocks))
+                else:
+                    candidates = list(itertools.product(["banked", "dual"], args.blocks)) + [("single", 4)]
                 rng.shuffle(candidates)
                 for name, block in candidates:
                     case = group | dict(implementation=name, block=block, items=args.items,

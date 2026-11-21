@@ -1,9 +1,10 @@
 #pragma once
 
+#include "bring/queue_options.hpp"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <bit>
 #include <cassert>
 #include <concepts>
 #include <cstddef>
@@ -17,29 +18,24 @@
 #include <type_traits>
 #include <utility>
 
-namespace bring
+namespace bring::detail
 {
 
-// Bounded, lossless broadcast: every subscriber receives its entire suffix.
-// One thread per endpoint; concurrent calls through Subscriptions are allowed.
-// All try operations are bounded and may need a caller-controlled retry.
-// Callback references/spans expire on return. Do not reenter, move, reset, or
-// destroy the endpoint from its callback. See docs/spmc_queue.md for the proof.
-template <typename T, std::size_t Capacity, std::size_t ReaderSegments = 4, std::size_t PublicationBlock = std::min<std::size_t>(8, Capacity / ReaderSegments), std::size_t CacheLine = 64,
-          std::unsigned_integral Counter = std::size_t>
-class SpmcQueue
+template <typename T, std::size_t Capacity, QueueOptions Geometry, std::unsigned_integral Counter = std::size_t>
+class BasicSpmcQueue
 {
+    static constexpr std::size_t reclamation_segments = Geometry.reclamation_segments;
+    static constexpr std::size_t publication_block = Geometry.publication_block;
+    static constexpr std::size_t cache_line_size = Geometry.cache_line_size;
+
     static_assert(std::is_object_v<T> && !std::is_array_v<T> && std::same_as<T, std::remove_cv_t<T>>);
     static_assert(std::is_trivially_destructible_v<T>, "Payload destruction is not tracked");
-    static_assert(std::has_single_bit(Capacity));
-    static_assert(std::has_single_bit(ReaderSegments) && ReaderSegments >= 2 && ReaderSegments <= Capacity);
-    static_assert(std::has_single_bit(PublicationBlock) && PublicationBlock <= Capacity / ReaderSegments);
-    static_assert(std::has_single_bit(CacheLine) && CacheLine >= alignof(std::atomic<std::size_t>));
+    static_assert(cache_line_size >= alignof(std::atomic<Counter>) && cache_line_size >= alignof(std::atomic<std::size_t>));
     static_assert(!std::same_as<Counter, bool> && std::atomic<Counter>::is_always_lock_free && std::atomic<std::size_t>::is_always_lock_free);
     static_assert(Capacity <= std::numeric_limits<Counter>::max() / 2);
     static_assert(Capacity <= std::numeric_limits<std::size_t>::max() / sizeof(T));
 
-    static constexpr std::size_t segment_size = Capacity / ReaderSegments;
+    static constexpr std::size_t segment_size = Capacity / reclamation_segments;
     static constexpr std::size_t closed_bit = std::size_t{1} << (std::numeric_limits<std::size_t>::digits - 1);
 
     // Debug-only endpoint borrow checking, with no release-build state.
@@ -97,29 +93,29 @@ class SpmcQueue
         };
     };
 
-    struct alignas(CacheLine) Cursor
+    struct alignas(cache_line_size) Cursor
     {
         std::atomic<Counter> value{0};
     };
-    struct alignas(CacheLine) Segment
+    struct alignas(cache_line_size) Segment
     {
         // High bit closes new registration; low bits count existing pins.
         std::atomic<std::size_t> pins{closed_bit};
         Counter begin = 0; // Written while closed and empty, read only while pinned.
     };
-    static_assert(sizeof(Cursor) == CacheLine && sizeof(Segment) == CacheLine);
+    static_assert(sizeof(Cursor) == cache_line_size && sizeof(Segment) == cache_line_size);
 
     struct State
     {
         using PayloadArray = T[Capacity];
-        static constexpr auto payload_alignment = std::align_val_t{std::max(CacheLine, alignof(T))};
+        static constexpr auto payload_alignment = std::align_val_t{std::max(cache_line_size, alignof(T))};
         Cursor published_tail;
         Cursor published_block_end;
-        std::array<Segment, ReaderSegments> segments;
+        std::array<Segment, reclamation_segments> segments;
         // Cold count bounds all registrations, including ones still in progress.
         // The immutable allocation pointer shares this cold line. Endpoints
         // cache it, so ordinary data access never reads this line.
-        alignas(CacheLine) std::atomic<std::size_t> registrations{0};
+        alignas(cache_line_size) std::atomic<std::size_t> registrations{0};
         // operator new implicitly creates the array object and returns a pointer
         // to it ([intro.object]). Elements are constructed before publication.
         // Decay this typed array pointer, rather than recasting byte storage on
@@ -141,8 +137,8 @@ class SpmcQueue
         {
             const auto end = static_cast<Counter>(begin + count);
             published_tail.value.store(end, std::memory_order_release);
-            if ((end & (PublicationBlock - 1)) < count)
-                published_block_end.value.store(static_cast<Counter>(end & ~(PublicationBlock - 1)), std::memory_order_release);
+            if ((end & (publication_block - 1)) < count)
+                published_block_end.value.store(static_cast<Counter>(end & ~(publication_block - 1)), std::memory_order_release);
         }
 
         bool refresh_publication(Counter pos, Counter &published) const noexcept
@@ -167,7 +163,7 @@ class SpmcQueue
             segments[from].pins.fetch_sub(1, std::memory_order_release);
         }
     };
-    static_assert(sizeof(State) == (ReaderSegments + 3) * CacheLine);
+    static_assert(sizeof(State) == (reclamation_segments + 3) * cache_line_size);
 
     static constexpr std::size_t forward_distance(Counter end, Counter begin) noexcept
     {
@@ -180,20 +176,20 @@ class SpmcQueue
     }
     static constexpr std::size_t segment_index(Counter pos) noexcept
     {
-        return (pos / segment_size) & (ReaderSegments - 1);
+        return (pos / segment_size) & (reclamation_segments - 1);
     }
     static constexpr bool byte_copyable = std::is_trivially_copyable_v<T> && std::is_trivially_copy_constructible_v<T>;
 
   public:
     static constexpr std::size_t capacity = Capacity;
     static constexpr std::size_t reader_segment_size = segment_size;
-    static constexpr std::size_t publication_block_size = PublicationBlock;
-    static constexpr std::size_t control_storage_bytes = (ReaderSegments + 3) * CacheLine;
-    SpmcQueue() = delete;
+    static constexpr std::size_t publication_block_size = publication_block;
+    static constexpr std::size_t control_storage_bytes = (reclamation_segments + 3) * cache_line_size;
+    BasicSpmcQueue() = delete;
 
-    class alignas(CacheLine) Writer
+    class alignas(cache_line_size) Writer
     {
-        friend class SpmcQueue;
+        friend class BasicSpmcQueue;
         [[no_unique_address]] Access access_;
         std::shared_ptr<State> owner_;
         T *payload_;
@@ -219,7 +215,7 @@ class SpmcQueue
             // Closing admission is an RMW: a successful registration cannot be
             // missed by the next reuse. Existing readers may still enter closed
             // segments, but only with a protecting predecessor pin + publication.
-            const auto previous = (next - 1) & (ReaderSegments - 1);
+            const auto previous = (next - 1) & (reclamation_segments - 1);
             state.segments[previous].pins.fetch_or(closed_bit, std::memory_order_acq_rel);
             state.segments[next].begin = pos_;
             state.segments[next].pins.store(0, std::memory_order_release);
@@ -307,7 +303,7 @@ class SpmcQueue
     };
 
     class Subscriptions;
-    class alignas(CacheLine) Reader
+    class alignas(cache_line_size) Reader
     {
         friend class Subscriptions;
         [[no_unique_address]] Access access_;
@@ -411,7 +407,7 @@ class SpmcQueue
         [[nodiscard]] bool try_read(T &value) noexcept
             requires(std::is_trivially_copyable_v<T>)
         {
-            return try_consume([&value](const T &source) noexcept { std::memcpy(&value, &source, sizeof(T)); });
+            return try_consume([&value](const T &source) noexcept { std::memcpy(std::addressof(value), std::addressof(source), sizeof(T)); });
         }
 
         template <typename F>
@@ -433,7 +429,7 @@ class SpmcQueue
     // outlive both. It never owns a reader pin itself.
     class Subscriptions
     {
-        friend class SpmcQueue;
+        friend class BasicSpmcQueue;
         std::shared_ptr<State> owner_;
         explicit Subscriptions(std::shared_ptr<State> owner) noexcept : owner_(std::move(owner)) {}
 
@@ -449,7 +445,7 @@ class SpmcQueue
             // One bounded scan, with one CAS attempt per segment. A stale CAS
             // may succeed in a newer incarnation, which is safe: begin and the
             // publication snapshot are obtained only AFTER acquiring the pin.
-            for (std::size_t i = 0; i < ReaderSegments; ++i)
+            for (std::size_t i = 0; i < reclamation_segments; ++i)
             {
                 auto &segment = state.segments[i];
                 auto pins = segment.pins.load(std::memory_order_relaxed);
@@ -488,5 +484,18 @@ class SpmcQueue
         return {Writer{state}, Subscriptions{std::move(state)}};
     }
 };
+
+} // namespace bring::detail
+
+namespace bring
+{
+
+// Bounded, lossless broadcast: every subscriber receives its entire suffix.
+// One thread per endpoint; concurrent calls through Subscriptions are allowed.
+// All try operations are bounded and may need a caller-controlled retry.
+// Callback references/spans expire on return. Do not reenter, move, reset, or
+// destroy the endpoint from its callback. See docs/spmc_queue.md for the proof.
+template <typename T, std::size_t Capacity, QueueOptions Options = {}>
+using SpmcQueue = detail::BasicSpmcQueue<T, Capacity, detail::resolve_queue_options<Capacity, Options, 8>()>;
 
 } // namespace bring

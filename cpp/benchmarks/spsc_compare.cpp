@@ -1,4 +1,11 @@
-#include "bring/experimental/dual_cursor_spsc_queue.hpp"
+#include "bring/banked_spsc_queue.hpp"
+#include "bring/two_tier_spsc_queue.hpp"
+#include "bring/spmc_queue.hpp"
+#include "reader_padding.hpp"
+
+#ifdef BRING_HAS_BLOCK_BOUNDED_QUEUE
+#include "comparisons/block_bounded_endpoints.hpp"
+#endif
 
 #include <array>
 #include <barrier>
@@ -38,6 +45,7 @@ struct Config
     std::size_t batch = 1;
     std::size_t writer_work = 0;
     std::size_t reader_work = 0;
+    std::size_t reader_padding = 0;
     std::size_t burst = 1;
     int writer_cpu = -1;
     int reader_cpu = -1;
@@ -81,6 +89,8 @@ Config parse(int argc, char **argv)
             c.writer_work = number(value);
         else if (option == "--reader-work")
             c.reader_work = number(value);
+        else if (option == "--reader-padding")
+            c.reader_padding = number(value);
         else if (option == "--burst")
             c.burst = number(value);
         else if (option == "--writer-cpu")
@@ -90,8 +100,17 @@ Config parse(int argc, char **argv)
         else
             throw std::invalid_argument("unknown option: " + std::string(option));
     }
-    if (c.implementation != "single" && c.implementation != "banked" && c.implementation != "dual")
-        throw std::invalid_argument("implementation must be single, banked, or dual");
+    if (c.implementation != "single" && c.implementation != "banked" && c.implementation != "dual" &&
+        c.implementation != "spmc-one-reader" && c.implementation != "block-bounded-queue")
+        throw std::invalid_argument("unknown implementation");
+#ifndef BRING_HAS_BLOCK_BOUNDED_QUEUE
+    if (c.implementation == "block-bounded-queue")
+        throw std::invalid_argument("configure BRING_BLOCK_BOUNDED_QUEUE_SOURCE_DIR to build the external comparison");
+#endif
+    if (c.reader_padding != 0 && (c.reader_padding != 16 || !reader_padding_supported))
+        throw std::invalid_argument("supported reader padding is 0 or 16 NOPs on x86 and AArch64 with GNU-style assembly");
+    if (c.batch != 1 && (c.reader_padding || c.implementation == "spmc-one-reader" || c.implementation == "block-bounded-queue"))
+        throw std::invalid_argument("reader padding and the external comparison require scalar transfers (--batch 1)");
     if (c.mode != "serial" && c.mode != "threaded")
         throw std::invalid_argument("mode must be serial or threaded");
     if (!c.items || !c.burst || c.burst > c.capacity / 2)
@@ -200,7 +219,7 @@ template <typename Writer, std::size_t Words, std::size_t Batch, bool Work> Resu
     return {.checksum = checksum, .work_state = work_state, .retries = retries, .valid = valid};
 }
 
-template <typename Reader, std::size_t Words, std::size_t Batch, bool Work> Result consume(Reader &reader, std::size_t first, std::size_t count, std::size_t iterations, std::size_t burst)
+template <typename Reader, std::size_t Words, std::size_t Batch, bool Work, unsigned Padding = 0> Result consume(Reader &reader, std::size_t first, std::size_t count, std::size_t iterations, std::size_t burst)
 {
     std::uint64_t checksum = 0, work_state = 1, retries = 0;
     bool valid = true;
@@ -224,6 +243,7 @@ template <typename Reader, std::size_t Words, std::size_t Batch, bool Work> Resu
                 while (!reader.try_consume(inspect))
                     if constexpr (diagnostics)
                         ++retries;
+                reader_padding<Padding>();
             }
             else
             {
@@ -242,7 +262,8 @@ template <typename Reader, std::size_t Words, std::size_t Batch, bool Work> Resu
         if constexpr (Work)
             work_state = work(work_state ^ next, iterations);
     }
-    reader.release();
+    if constexpr (requires { reader.release(); })
+        reader.release();
     return {.checksum = checksum, .work_state = work_state, .retries = retries, .valid = valid};
 }
 
@@ -251,18 +272,48 @@ std::uint64_t expected(std::uint64_t first, std::uint64_t count)
     return first * count + count * (count - 1) / 2;
 }
 
-template <typename Q, std::size_t Words> int run(const Config &c)
+// Subscribe before warmup so the broadcast reader receives exactly the same stream.
+template <typename Q> auto make_endpoints(const Config &c)
+{
+    if constexpr (requires { Q::create().subscriptions; })
+    {
+        auto endpoints = Q::create();
+        auto reader = endpoints.subscriptions.try_subscribe();
+        if (!reader)
+            throw std::runtime_error("initial subscription failed");
+        struct Endpoints
+        {
+            typename Q::Writer writer;
+            typename Q::Reader reader;
+        };
+        return Endpoints{std::move(endpoints.writer), std::move(*reader)};
+    }
+    else if constexpr (requires { Q::create(); })
+        return Q::create();
+    else
+        return Q(c.capacity, c.block);
+}
+
+template <typename Q, std::size_t Words, bool ScalarOnly = false> int run(const Config &c)
 {
     const auto error = pin(c.writer_cpu);
     if (error)
         throw std::runtime_error("writer affinity failed: " + std::to_string(error));
-    auto endpoints = Q::create();
+    auto endpoints = make_endpoints<Q>(c);
     using Writer = typename Q::Writer;
     using Reader = typename Q::Reader;
-    auto write =
-        c.batch == 1 ? (c.writer_work ? produce<Writer, Words, 1, true> : produce<Writer, Words, 1, false>) : (c.writer_work ? produce<Writer, Words, 64, true> : produce<Writer, Words, 64, false>);
-    auto read =
-        c.batch == 1 ? (c.reader_work ? consume<Reader, Words, 1, true> : consume<Reader, Words, 1, false>) : (c.reader_work ? consume<Reader, Words, 64, true> : consume<Reader, Words, 64, false>);
+    auto write = c.writer_work ? produce<Writer, Words, 1, true> : produce<Writer, Words, 1, false>;
+    auto read = c.reader_work ? consume<Reader, Words, 1, true> : consume<Reader, Words, 1, false>;
+    if (c.reader_padding == 16)
+        read = c.reader_work ? consume<Reader, Words, 1, true, 16> : consume<Reader, Words, 1, false, 16>;
+    if constexpr (!ScalarOnly)
+    {
+        if (c.batch == 64)
+        {
+            write = c.writer_work ? produce<Writer, Words, 64, true> : produce<Writer, Words, 64, false>;
+            read = c.reader_work ? consume<Reader, Words, 64, true> : consume<Reader, Words, 64, false>;
+        }
+    }
     Result written, received;
     bool warmup_valid = true;
     Clock::time_point start;
@@ -324,8 +375,15 @@ template <typename Q, std::size_t Words> int run(const Config &c)
     const bool valid = warmup_valid && received.valid && received.checksum == expected(c.warmup, c.items);
     std::cout << std::setprecision(12) << "{\"implementation\":\"" << c.implementation << "\",\"mode\":\"" << c.mode << "\",\"diagnostics\":" << (diagnostics ? "true" : "false")
               << ",\"items\":" << c.items << ",\"warmup\":" << c.warmup << ",\"capacity\":" << c.capacity << ",\"block\":" << c.block << ",\"payload\":" << c.payload << ",\"batch\":" << c.batch
-              << ",\"writer_work\":" << c.writer_work << ",\"reader_work\":" << c.reader_work << ",\"burst\":" << c.burst << ",\"writer_cpu\":" << c.writer_cpu << ",\"reader_cpu\":" << c.reader_cpu
-              << ",\"metadata_bytes\":" << Q::publication_metadata_bytes << ",\"ns_per_item\":" << elapsed / c.items << ",\"checksum\":" << received.checksum
+              << ",\"writer_work\":" << c.writer_work << ",\"reader_work\":" << c.reader_work << ",\"reader_padding\":" << c.reader_padding << ",\"burst\":" << c.burst << ",\"writer_cpu\":" << c.writer_cpu << ",\"reader_cpu\":" << c.reader_cpu
+              << ",\"metadata_bytes\":";
+    if constexpr (requires { Q::publication_metadata_bytes; })
+        std::cout << Q::publication_metadata_bytes;
+    else
+        std::cout << "null";
+    if (c.implementation == "block-bounded-queue")
+        std::cout << ",\"upstream_revision\":\"38a90ca258df3e924d803f284b4c0d6e944a201d\",\"upstream_patch\":\"read-before-release,acquire-allocation\"";
+    std::cout << ",\"ns_per_item\":" << elapsed / c.items << ",\"checksum\":" << received.checksum
               << ",\"writer_work_state\":" << written.work_state << ",\"reader_work_state\":" << received.work_state << ",\"writer_retries\":";
     if constexpr (diagnostics)
         std::cout << written.retries;
@@ -342,15 +400,23 @@ template <typename Q, std::size_t Words> int run(const Config &c)
 
 template <std::size_t Words, std::size_t Capacity, std::size_t Block> int publication(const Config &c)
 {
+    constexpr bring::QueueOptions options{.reclamation_segments = 4, .publication_block = Block};
     if (c.implementation == "dual")
-        return run<bring::experimental::DualCursorSpscQueue<Payload<Words>, Capacity, 4, Block>, Words>(c);
-    return run<bring::SpscQueue<Payload<Words>, Capacity, 4, Block, 8>, Words>(c);
+        return run<bring::TwoTierSpscQueue<Payload<Words>, Capacity, options>, Words>(c);
+    if (c.implementation == "spmc-one-reader")
+        return run<bring::SpmcQueue<Payload<Words>, Capacity, options>, Words, true>(c);
+    using Banked = bring::BankedSpscQueue<Payload<Words>, Capacity, options>;
+    static_assert(Banked::publication_metadata_bytes == 8 * Banked::cache_line_size);
+    return run<Banked, Words>(c);
 }
 
 template <std::size_t Words, std::size_t Capacity> int geometry(const Config &c)
 {
     if (c.implementation == "single")
-        return run<bring::SpscQueue<Payload<Words>, Capacity, 4, 4, 1>, Words>(c);
+    {
+        constexpr bring::QueueOptions options{.reclamation_segments = 4, .publication_block = 4};
+        return run<bring::detail::BasicSpscQueue<Payload<Words>, Capacity, options, 1>, Words>(c);
+    }
     switch (c.block)
     {
     case 4:
@@ -366,6 +432,10 @@ template <std::size_t Words, std::size_t Capacity> int geometry(const Config &c)
 
 template <std::size_t Words> int capacity(const Config &c)
 {
+#ifdef BRING_HAS_BLOCK_BOUNDED_QUEUE
+    if (c.implementation == "block-bounded-queue")
+        return run<BlockBoundedEndpoints<Payload<Words>>, Words, true>(c);
+#endif
     return c.capacity == 1024 ? geometry<Words, 1024>(c) : geometry<Words, 16384>(c);
 }
 } // namespace
@@ -383,9 +453,9 @@ int main(int argc, char **argv)
     }
     catch (const std::exception &e)
     {
-        std::cerr << e.what() << "\nOptions: --implementation single|banked|dual --mode serial|threaded"
+        std::cerr << e.what() << "\nOptions: --implementation single|banked|dual|spmc-one-reader|block-bounded-queue --mode serial|threaded"
                   << " --items N --warmup N --capacity 1024|16384 --block 4|8|16|64"
-                  << " --payload 8|64|256 --batch 1|64 --writer-work N --reader-work N"
+                  << " --payload 8|64|256 --batch 1|64 --writer-work N --reader-work N --reader-padding 0|16"
                   << " --burst N --writer-cpu N --reader-cpu N\n";
         return 1;
     }

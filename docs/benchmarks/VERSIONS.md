@@ -1,6 +1,6 @@
 # Benchmark Inputs
 
-Fetched on 2026-05-23.
+Original comparison inputs were fetched on 2026-05-23.
 
 | Dependency | Source | Commit |
 | --- | --- | --- |
@@ -9,3 +9,12 @@ Fetched on 2026-05-23.
 | Folly | `https://github.com/facebook/folly.git` | `3d5dd8e1edf5e973049df6c92c3c9b61edb7a31b` |
 | BBQ | `https://github.com/likewise/BBQ.git` | `940910bd63467eb9c81fa816bcdadf8afa2ae11a` |
 | rtrb | `https://crates.io/crates/rtrb` | `0.3.4` |
+
+The scalar and MPMC comparison also uses
+[martin-r-georgiev/block-bounded-queue](https://github.com/martin-r-georgiev/block-bounded-queue/tree/38a90ca258df3e924d803f284b4c0d6e944a201d).
+The [benchmark instructions](BLOCK_BOUNDED_COMPARISON.md) describe the two ordering
+repairs applied to the build copy of that revision.
+
+The 2P/2C worker-pool comparison builds the native work processors from
+[Abc-Arbitrage/Disruptor-cpp at `7d5b3c2`](https://github.com/Abc-Arbitrage/Disruptor-cpp/tree/7d5b3c232a2209a3b7cb1d879b50f8aac398ac19).
+The broadcast comparison uses the separate `disruptor4cpp` checkout in the table.

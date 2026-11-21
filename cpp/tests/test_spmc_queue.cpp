@@ -11,10 +11,16 @@
 
 namespace
 {
-using Queue = bring::SpmcQueue<std::uint64_t, 16, 4, 2>;
-using Small = bring::SpmcQueue<std::uint64_t, 16, 4, 2, 64, std::uint8_t>;
-using Geometries = ::testing::Types<Queue, Small, bring::SpmcQueue<std::uint64_t, 16, 2, 1, 64, std::uint8_t>, bring::SpmcQueue<std::uint64_t, 16, 8, 2, 64, std::uint8_t>,
-                                    bring::SpmcQueue<std::uint64_t, 16, 16, 1, 64, std::uint8_t>>;
+constexpr bring::QueueOptions test_geometry{.reclamation_segments = 4, .publication_block = 2};
+using Queue = bring::SpmcQueue<std::uint64_t, 16, test_geometry>;
+
+template <typename T, std::size_t Capacity, bring::QueueOptions Options>
+using WrapQueue = bring::detail::BasicSpmcQueue<T, Capacity, Options, std::uint8_t>;
+
+template <std::size_t Segments, std::size_t Block>
+using WrapGeometry = WrapQueue<std::uint64_t, 16, bring::QueueOptions{.reclamation_segments = Segments, .publication_block = Block}>;
+
+using Geometries = ::testing::Types<Queue, WrapGeometry<4, 2>, WrapGeometry<2, 1>, WrapGeometry<8, 2>, WrapGeometry<16, 1>>;
 template <typename T> class Spmc : public ::testing::Test
 {
 };
@@ -300,7 +306,7 @@ struct PausedConstruction
 };
 TEST(SpmcSafety, RegistrationInOpenedButUnpublishedSegment)
 {
-    using Q = bring::SpmcQueue<PausedConstruction, 16, 4, 2>;
+    using Q = bring::SpmcQueue<PausedConstruction, 16, test_geometry>;
     auto [writer, subscriptions] = Q::create();
     for (std::size_t i = 0; i < Q::reader_segment_size; ++i)
         ASSERT_TRUE(writer.try_emplace(i, nullptr, nullptr));
@@ -407,20 +413,20 @@ template <typename Q> void concurrent_broadcast()
 
 TEST(SpmcConcurrent, BroadcastAcrossCounterWrap)
 {
-    concurrent_broadcast<bring::SpmcQueue<Payload, 16, 4, 2, 64, std::uint8_t>>();
+    concurrent_broadcast<WrapQueue<Payload, 16, test_geometry>>();
 }
 TEST(SpmcConcurrent, TwoSingleItemSegments)
 {
-    concurrent_broadcast<bring::SpmcQueue<Payload, 2, 2, 1, 64, std::uint8_t>>();
+    concurrent_broadcast<WrapQueue<Payload, 2, bring::QueueOptions{.reclamation_segments = 2, .publication_block = 1}>>();
 }
 TEST(SpmcConcurrent, LargerSegments)
 {
-    concurrent_broadcast<bring::SpmcQueue<Payload, 1024, 4, 8>>();
+    concurrent_broadcast<bring::SpmcQueue<Payload, 1024>>();
 }
 
 TEST(SpmcConcurrent, RegistrationChurnWithNoPermanentReader)
 {
-    using Q = bring::SpmcQueue<Payload, 16, 4, 2, 64, std::uint8_t>;
+    using Q = WrapQueue<Payload, 16, test_geometry>;
     auto [writer, subscriptions] = Q::create();
     std::atomic<bool> failed{false}, done{false};
     std::atomic<unsigned> registered{0};

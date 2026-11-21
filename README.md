@@ -7,9 +7,11 @@ C++23 and Rust queue experiments, tests, and benchmarks in one workspace.
 ```text
 cpp/
   implementations/include/bring/
-    spsc_queue.hpp              # SPSC implementation with eight publication banks by default
+    spsc_queue.hpp              # both SPSC variants; SpscQueue is the banked variant
+    banked_spsc_queue.hpp       # up to eight publication banks
+    two_tier_spsc_queue.hpp     # exact and completed-block publication cursors
     spmc_queue.hpp              # broadcast candidate with protected reader admission
-    experimental/               # original C++ implementations, preserved
+    experimental/               # historical implementations and both masked MPMC variants
     optimized_*.hpp             # compatibility includes for the original headers
   tests/
   benchmarks/
@@ -43,7 +45,7 @@ works, including `cmake -S cpp -B build/cpp` for C++ alone. Consumers can use th
 ```cpp
 #include <bring/spsc_queue.hpp>
 
-auto [writer, reader] = bring::SpscQueue<int, 1024>::create();
+auto [writer, reader] = bring::BankedSpscQueue<int, 1024>::create();
 if (writer.try_write(42)) {
     int value;
     if (reader.try_read(value)) {
@@ -52,13 +54,21 @@ if (writer.try_write(42)) {
 }
 ```
 
-See [the SPSC design and API](docs/spsc_queue.md) for callback lifetimes,
-reclamation granularity, and banked publication. No new queue operation spins,
-yields, sleeps, or executes a pause instruction.
+Use `bring::TwoTierSpscQueue` with the same endpoint API to publish through
+an exact cursor and a separate completed-block cursor. Both variants publish
+each successful write immediately. See [the SPSC design and API](docs/spsc_queue.md)
+for the publication stride, reclamation granularity, and callback lifetimes.
 
 The [SPMC broadcast candidate](docs/spmc_queue.md) combines coarse/fine publication
 with segment pins and protected registration. It includes the review of the older
 experiments, the concurrency argument, API contracts, and assembly observations.
+
+The [rotating MPMC queue](docs/rotating-mpmc/README.md) distributes each item
+to one consumer. Its two claim cursors assign tickets, while per-endpoint
+completion masks let workers discover several ready or reusable slots in one
+scan. It publishes each item individually and handles ticket rollover internally.
+The [original masked MPMC queue](docs/masked_mpmc_queue.md) uses the same
+storage scheme and lets the application schedule a reset during a drain.
 
 ## Probes and benchmarks
 
@@ -84,11 +94,17 @@ broadcast comparisons. The older Folly/BBQ/SPSC workloads retain their different
 consumption and waiting policies and should not be compared directly.
 
 The [publication comparison](docs/benchmarks/SPSC_PUBLICATION_COMPARISON.md)
-reviews those workloads and evaluates an experimental two-position publisher
+reviews those workloads and evaluates the two-tier publisher
 against eight banks and a single-position control. `spsc_compare` and its
 separate validation/diagnostic executable support matched geometry, independent
 client work, bursts, payload sizes, and batch APIs. The Python runner preserves
-shuffled repetitions and environment details; the production queue is unchanged.
+shuffled repetitions and environment details.
+
+The [scalar and MPMC comparison](docs/benchmarks/BLOCK_BOUNDED_COMPARISON.md)
+includes a pinned `block-bounded-queue` competitor, one-subscriber broadcast,
+and a two-producer, two-consumer work-sharing workload. The work-sharing
+comparison also supports the native C++ Disruptor worker pool. Each runs
+with zero and sixteen reader-side NOPs per delivery.
 
 To build the imported C++ comparison executables, install Google Benchmark or
 supply dependency checkouts. Existing sibling dependencies can be reused:

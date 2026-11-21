@@ -1,6 +1,6 @@
 #include "bring/detail/masked_mpmc_storage.hpp"
-#include "bring/experimental/masked_mpmc_queue.hpp"
-#include "bring/experimental/rotating_masked_mpmc_queue.hpp"
+#include "bring/masked_mpmc_queue.hpp"
+#include "bring/rotating_masked_mpmc_queue.hpp"
 
 #include <algorithm>
 #include <array>
@@ -15,8 +15,8 @@
 
 namespace
 {
-using bring::experimental::MaskedMpmcQueue;
-using bring::experimental::RotatingMaskedMpmcQueue;
+using bring::MaskedMpmcQueue;
+using bring::RotatingMaskedMpmcQueue;
 
 // The hook runs inside the payload constructor, after the writer owns a ticket.
 // Using a second endpoint in the hook reproduces a stalled operation exactly.
@@ -246,29 +246,29 @@ TEST(MaskedMpmc, LastTicketCanBePublishedAndDrainedAfterWriterExhaustion)
     cursors.write.next.store(begin);
     cursors.read.next.store(begin);
     for (auto ticket = begin - capacity; ticket < begin; ticket += block_size)
-        storage.released[0].records[Storage::record_index(ticket)].store(((ticket / capacity) << block_size) | Storage::mask_bits);
+        storage.released_rows[0].words[Storage::word_index(ticket)].store(((ticket / capacity) << block_size) | Storage::full_block_mask);
 
     Storage::LocalProgress writer, reader, peer;
     Storage::Ticket written, read;
     for (auto ticket = begin; ticket < end; ++ticket)
     {
-        ASSERT_EQ(writer.claim<true>(storage, cursors, storage.ready[0], written), Claim::success);
+        ASSERT_EQ(writer.claim<true>(storage, cursors, storage.ready_rows[0], written), Claim::success);
         ASSERT_EQ(written, ticket);
         if (ticket == end - 1)
         {
             Storage::Ticket candidate;
-            EXPECT_EQ(peer.claim<true>(storage, cursors, storage.ready[1], candidate), Claim::exhausted);
-            EXPECT_EQ(reader.claim<false>(storage, cursors, storage.released[0], candidate), Claim::unavailable);
+            EXPECT_EQ(peer.claim<true>(storage, cursors, storage.ready_rows[1], candidate), Claim::exhausted);
+            EXPECT_EQ(reader.claim<false>(storage, cursors, storage.released_rows[0], candidate), Claim::unavailable);
         }
-        writer.publish(written);
-        ASSERT_EQ(reader.claim<false>(storage, cursors, storage.released[0], read), Claim::success);
+        writer.mark_complete(written);
+        ASSERT_EQ(reader.claim<false>(storage, cursors, storage.released_rows[0], read), Claim::success);
         ASSERT_EQ(read, ticket);
         EXPECT_FALSE(storage.final_lap_retired(end));
-        reader.publish(read);
+        reader.mark_complete(read);
     }
     EXPECT_TRUE(storage.final_lap_retired(end));
-    EXPECT_EQ(writer.claim<true>(storage, cursors, storage.ready[0], written), Claim::exhausted);
-    EXPECT_EQ(reader.claim<false>(storage, cursors, storage.released[0], read), Claim::exhausted);
+    EXPECT_EQ(writer.claim<true>(storage, cursors, storage.ready_rows[0], written), Claim::exhausted);
+    EXPECT_EQ(reader.claim<false>(storage, cursors, storage.released_rows[0], read), Claim::exhausted);
 }
 
 template <typename Q> void check_midblock_handoff()

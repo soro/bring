@@ -1,7 +1,7 @@
 #pragma once
 
 #include "bring/detail/masked_mpmc_storage.hpp"
-#include "bring/detail/spsc_access.hpp"
+#include "bring/detail/endpoint_access.hpp"
 
 #include <algorithm>
 #include <array>
@@ -15,7 +15,7 @@
 #include <type_traits>
 #include <utility>
 
-namespace bring::experimental
+namespace bring
 {
 
 // Bounded FIFO work queue with one thread per move-only endpoint. Transfer idle
@@ -30,8 +30,8 @@ template <class T, std::size_t Capacity, std::size_t Producers, std::size_t Cons
     using Storage = detail::MaskedMpmcStorage<T, Capacity, Producers, Consumers, BlockSize>;
     using Ticket = typename Storage::Ticket;
     using CursorPair = typename Storage::CursorPair;
-    using Row = typename Storage::Row;
-    static_assert(EpochLaps <= Storage::ticket_limit / Capacity, "Epoch does not fit in the mask generation or ticket counter");
+    using CompletionRow = typename Storage::CompletionRow;
+    static_assert(EpochLaps <= Storage::ticket_limit / Capacity, "Epoch does not fit in the lap tag or ticket counter");
 
   public:
     static constexpr std::size_t capacity = Capacity;
@@ -50,44 +50,44 @@ template <class T, std::size_t Capacity, std::size_t Producers, std::size_t Cons
     struct State : Storage
     {
         std::array<CursorPair, endpoint_count + 1> pairs;
-        std::mutex maintenance;
-        std::size_t active = 0;
-        // Each registration pins exactly one cursor pair, including an idle or
-        // abandoned endpoint. These counts change only while holding maintenance.
-        std::array<std::size_t, endpoint_count + 1> bindings{endpoint_count};
+        std::mutex rotation_mutex;
+        std::size_t active_pair_index = 0;
+        // Each endpoint keeps its binding even when idle or abandoned. The
+        // rotation mutex protects the per-pair counts and the active index.
+        std::array<std::size_t, endpoint_count + 1> binding_counts{endpoint_count};
 
 #if __has_cpp_attribute(gnu::cold)
         [[gnu::cold]]
 #endif
-        bool try_rebind(CursorPair *&bound) noexcept
+        bool try_advance_epoch(CursorPair *&bound_pair) noexcept
         {
-            std::unique_lock lock(maintenance, std::try_to_lock);
+            std::unique_lock lock(rotation_mutex, std::try_to_lock);
             if (!lock.owns_lock())
                 return false;
 
-            auto &current = pairs[active];
-            if (bound == &current)
+            auto &current = pairs[active_pair_index];
+            if (bound_pair == &current)
             {
                 // The final reader can have claimed a ticket but still be using
                 // its payload. Acquire every final-lap completion before reuse.
                 if (current.read.next.load(std::memory_order_relaxed) != epoch_ticket_limit || !this->final_lap_retired(epoch_ticket_limit))
                     return false;
 
-                const auto free = std::find(bindings.begin(), bindings.end(), 0uz);
-                assert(free != bindings.end()); // N registrations and N+1 pairs.
-                const auto next = static_cast<std::size_t>(free - bindings.begin());
-                pairs[next].reset();
+                const auto free = std::find(binding_counts.begin(), binding_counts.end(), 0uz);
+                assert(free != binding_counts.end()); // N registrations and N+1 pairs.
+                const auto next_pair_index = static_cast<std::size_t>(free - binding_counts.begin());
+                pairs[next_pair_index].reset();
                 // Late scans on a pinned old pair may still load the mask words;
                 // their CAS against the saturated cursor must fail.
                 this->clear_rows();
-                active = next;
+                active_pair_index = next_pair_index;
             }
 
-            auto &old_count = bindings[static_cast<std::size_t>(bound - pairs.data())];
+            auto &old_count = binding_counts[static_cast<std::size_t>(bound_pair - pairs.data())];
             assert(old_count > 0);
             --old_count;
-            ++bindings[active];
-            bound = &pairs[active];
+            ++binding_counts[active_pair_index];
+            bound_pair = &pairs[active_pair_index];
             return true;
         }
     };
@@ -97,18 +97,18 @@ template <class T, std::size_t Capacity, std::size_t Producers, std::size_t Cons
         friend class RotatingMaskedMpmcQueue;
         std::shared_ptr<State> owner_;
         CursorPair *cursors_;
-        Row *row_;
+        CompletionRow *row_;
         typename Storage::LocalProgress progress_;
-        [[no_unique_address]] detail::SpscAccess access_;
+        [[no_unique_address]] detail::EndpointAccess access_;
 
-        Endpoint(const std::shared_ptr<State> &state, Row &row) noexcept : owner_(state), cursors_(&state->pairs[0]), row_(&row) {}
+        Endpoint(const std::shared_ptr<State> &state, CompletionRow &row) noexcept : owner_(state), cursors_(&state->pairs[0]), row_(&row) {}
 
         bool claim(Ticket &ticket) noexcept
         {
             const auto result = progress_.template claim<Writing, epoch_ticket_limit>(*owner_, *cursors_, *row_, ticket);
             if (result == detail::MaskedMpmcResult::exhausted) [[unlikely]]
             {
-                if (owner_->try_rebind(cursors_))
+                if (owner_->try_advance_epoch(cursors_))
                     progress_ = {};
             }
             return result == detail::MaskedMpmcResult::success;
@@ -123,12 +123,12 @@ template <class T, std::size_t Capacity, std::size_t Producers, std::size_t Cons
         [[nodiscard]] Result try_emplace(Args &&...args) noexcept
         {
             assert(owner_);
-            detail::SpscAccess::Guard guard(access_);
+            detail::EndpointAccess::Guard guard(access_);
             Ticket ticket;
             if (!claim(ticket))
                 return Result::unavailable;
-            std::construct_at(std::addressof(owner_->payload[Storage::index(ticket)].value), std::forward<Args>(args)...);
-            progress_.publish(ticket);
+            std::construct_at(std::addressof(owner_->payload[Storage::slot_index(ticket)].value), std::forward<Args>(args)...);
+            progress_.mark_complete(ticket);
             return Result::success;
         }
 
@@ -143,13 +143,13 @@ template <class T, std::size_t Capacity, std::size_t Producers, std::size_t Cons
         [[nodiscard]] Result try_consume(F &&consume) noexcept
         {
             assert(owner_);
-            detail::SpscAccess::Guard guard(access_);
+            detail::EndpointAccess::Guard guard(access_);
             Ticket ticket;
             if (!claim(ticket))
                 return Result::unavailable;
-            const T &value = owner_->payload[Storage::index(ticket)].value;
+            const T &value = owner_->payload[Storage::slot_index(ticket)].value;
             std::invoke(std::forward<F>(consume), value);
-            progress_.publish(ticket);
+            progress_.mark_complete(ticket);
             return Result::success;
         }
 
@@ -173,7 +173,7 @@ template <class T, std::size_t Capacity, std::size_t Producers, std::size_t Cons
   private:
     template <std::size_t... W, std::size_t... R> static Endpoints make_endpoints(const std::shared_ptr<State> &state, std::index_sequence<W...>, std::index_sequence<R...>)
     {
-        return {{Writer(state, state->ready[W])...}, {Reader(state, state->released[R])...}};
+        return {{Writer(state, state->ready_rows[W])...}, {Reader(state, state->released_rows[R])...}};
     }
 
   public:
@@ -184,4 +184,4 @@ template <class T, std::size_t Capacity, std::size_t Producers, std::size_t Cons
 
     RotatingMaskedMpmcQueue() = delete;
 };
-} // namespace bring::experimental
+} // namespace bring

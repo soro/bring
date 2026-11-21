@@ -1,6 +1,6 @@
 #pragma once
 
-#include "bring/detail/spsc_access.hpp"
+#include "bring/detail/endpoint_access.hpp"
 #include "bring/queue_options.hpp"
 
 #include <algorithm>
@@ -119,7 +119,7 @@ class BasicSpscQueue
         std::shared_ptr<State> owner_;
         Counter pos_ = 0;
         Counter limit_ = static_cast<Counter>(Capacity);
-        [[no_unique_address]] SpscAccess access_;
+        [[no_unique_address]] EndpointAccess access_;
 
         explicit Writer(std::shared_ptr<State> owner) noexcept : owner_(std::move(owner)) {}
 
@@ -157,7 +157,7 @@ class BasicSpscQueue
         [[nodiscard]] bool try_emplace(Args &&...args) noexcept
         {
             assert(owner_);
-            SpscAccess::Guard guard(access_);
+            EndpointAccess::Guard guard(access_);
             if (!prepare_write())
                 return false;
             const auto begin = pos_;
@@ -171,7 +171,7 @@ class BasicSpscQueue
             requires(byte_copyable)
         {
             assert(owner_);
-            SpscAccess::Guard guard(access_);
+            EndpointAccess::Guard guard(access_);
             if (!prepare_write())
                 return false;
             const auto begin = pos_;
@@ -187,7 +187,7 @@ class BasicSpscQueue
             requires(byte_copyable)
         {
             assert(owner_);
-            SpscAccess::Guard guard(access_);
+            EndpointAccess::Guard guard(access_);
             const auto count = writable_batch(values.size());
             if (count != 0)
             {
@@ -206,7 +206,7 @@ class BasicSpscQueue
         [[nodiscard]] std::size_t produce_batch(std::size_t requested, F &&fill) noexcept
         {
             assert(owner_);
-            SpscAccess::Guard guard(access_);
+            EndpointAccess::Guard guard(access_);
             const auto count = writable_batch(requested);
             if (count != 0)
             {
@@ -230,7 +230,7 @@ class BasicSpscQueue
         Counter published_ = 0;
         Counter limit_ = 0;
         Counter segment_end_ = static_cast<Counter>(segment_size);
-        [[no_unique_address]] SpscAccess access_;
+        [[no_unique_address]] EndpointAccess access_;
 
         explicit Reader(std::shared_ptr<State> owner) noexcept : owner_(std::move(owner)) {}
 
@@ -273,7 +273,7 @@ class BasicSpscQueue
         [[nodiscard]] bool try_consume(F &&consume) noexcept
         {
             assert(owner_);
-            SpscAccess::Guard guard(access_);
+            EndpointAccess::Guard guard(access_);
             if (!prepare_read())
                 return false;
             const auto begin = pos_;
@@ -294,7 +294,7 @@ class BasicSpscQueue
         [[nodiscard]] std::size_t consume_batch(std::size_t requested, F &&consume) noexcept
         {
             assert(owner_);
-            SpscAccess::Guard guard(access_);
+            EndpointAccess::Guard guard(access_);
             if (requested == 0 || !prepare_read())
                 return 0;
             const auto count = std::min({requested, distance(published_, pos_), Capacity - (pos_ & (Capacity - 1))});
@@ -317,7 +317,7 @@ class BasicSpscQueue
         void release() noexcept
         {
             assert(owner_);
-            SpscAccess::Guard guard(access_);
+            EndpointAccess::Guard guard(access_);
             release_completed();
         }
     };

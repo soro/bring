@@ -1,4 +1,4 @@
-# Experimental masked MPMC work queues
+# Masked MPMC work queues
 
 For a worked example of claiming, publishing, and reusing a slot across
 epochs, see the [rotating MPMC queue README](rotating-mpmc/README.md).
@@ -11,9 +11,9 @@ Hand it to another thread with external synchronization while idle. A moved-from
 endpoint may be reassigned or destroyed.
 
 ```cpp
-#include <bring/experimental/masked_mpmc_queue.hpp>
+#include <bring/masked_mpmc_queue.hpp>
 
-using Queue = bring::experimental::MaskedMpmcQueue<int, 16384, 2, 2, 32>;
+using Queue = bring::MaskedMpmcQueue<int, 16384, 2, 2, 32>;
 auto endpoints = Queue::create();
 auto sent = endpoints.writers[0].try_emplace(42);
 int value;
@@ -40,16 +40,17 @@ operation stores its updated mask with release ordering, so a single item is
 immediately eligible even if the rest of its block is empty.
 
 A consumer acquires the producer rows for the block at the head, ORs masks with
-the required generation tag, and counts consecutive ready bits from its current
+the required lap tag, and counts consecutive ready bits from its current
 position. This supplies an exclusive upper ticket bound that the consumer
 caches. A producer uses the same rule on the consumer rows for the previous
 lap before reusing storage. On the first lap all slots are available to writers.
 One scan can cover several future claims. A hole at the head can also force a
 new scan on every retry.
 
-Every acquired bound ends within one logical block. At refill, the endpoint
-also caches its publication-word address and the packed lap tag and mask for
-that block. Extending a grant within the same block keeps previously set bits.
+Each endpoint keeps an exclusive upper bound, `cached_claim_end`, within one
+logical block. It also caches the address of its word in its completion row.
+The local copy, `completion_word`, holds the lap tag and all the bits that
+endpoint has set in the block. Extending the range preserves those bits.
 On a cached success the endpoint loads its side's next ticket, claims it with
 one relaxed CAS, accesses the payload, sets its bit, and release-stores the
 cached word. The exhaustion check runs only on refill. Producers still compete
@@ -113,7 +114,7 @@ returned.
 
 ## Automatic cursor rotation
 
-Include `<bring/experimental/rotating_masked_mpmc_queue.hpp>` and use
+Include `<bring/rotating_masked_mpmc_queue.hpp>` and use
 `RotatingMaskedMpmcQueue<T, Capacity, Producers, Consumers, BlockSize, EpochLaps>`.
 The optional `EpochLaps` defaults to zero, selecting the full ticket interval.
 A positive value chooses that many complete laps. `epoch_ticket_limit` is the
@@ -121,7 +122,7 @@ resulting number of items. Two laps at capacity 16,384 force a handoff every
 32,768 items.
 
 Each endpoint holds a pointer to its current pair of claim cursors. At an epoch
-boundary a caller attempts to take the maintenance mutex. Consumers can finish
+boundary a caller attempts to take the rotation mutex. Consumers can finish
 the old epoch while new writes retry. Before starting a new epoch the caller
 acquires the consumer completion bits for **every slot** in the final lap. This
 includes earlier consumers that claimed a ticket and paused inside their callbacks.

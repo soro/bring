@@ -105,15 +105,15 @@ at least one unbound pair. An idle endpoint can sit out many rotations. When
 it resumes and sees its old cursor exhausted, it adopts the active pair under
 the mutex and discards its cached range. A call that rotates or rebinds
 returns `unavailable` and its caller can retry. Ordinary claims never take the
-maintenance mutex. Rotation costs a final-lap scan and a clear of all mask rows.
+rotation mutex. Rotation costs a final-lap scan and a clear of all mask rows.
 
 ## Using it in C++23
 
 ```cpp
-#include <bring/experimental/rotating_masked_mpmc_queue.hpp>
+#include <bring/rotating_masked_mpmc_queue.hpp>
 
 int main() {
-    using Queue = bring::experimental::RotatingMaskedMpmcQueue<int, 1024, 2, 2>;
+    using Queue = bring::RotatingMaskedMpmcQueue<int, 1024, 2, 2>;
     auto endpoints = Queue::create();
 
     if (endpoints.writers[0].try_emplace(42) != Queue::Result::success)
@@ -151,7 +151,7 @@ For 16,384 slots, 32 slots per block and two endpoints on each side, that is
   head can stop consumption, and a stalled consumer can eventually stop slot
   reuse. Delivery depends on ticket owners finishing their work.
 
-See the [rotating queue header](../../cpp/implementations/include/bring/experimental/rotating_masked_mpmc_queue.hpp)
+See the [rotating queue header](../../cpp/implementations/include/bring/rotating_masked_mpmc_queue.hpp)
 for endpoints and rotation, the [shared storage header](../../cpp/implementations/include/bring/detail/masked_mpmc_storage.hpp)
 for claims and masks, and the [queue tests](../../cpp/tests/test_masked_mpmc_queue.cpp)
 for the held-callback and dormant-endpoint examples.

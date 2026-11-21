@@ -1,7 +1,9 @@
 #include "bring/experimental/dual_cursor_spsc_queue.hpp"
+#include "bring/masked_mpmc_queue.hpp"
 #include "bring/optimized_broadcast_buffer.hpp"
 #include "bring/optimized_broadcast_queue.hpp"
 #include "bring/optimized_broadcast_queue_spsc_experiment.hpp"
+#include "bring/rotating_masked_mpmc_queue.hpp"
 #include "bring/spmc_queue.hpp"
 #include "bring/spsc_queue.hpp"
 
@@ -40,8 +42,19 @@ static void check_two_slot_queue(Writer &writer, Reader &reader)
     }));
 }
 
+template <typename Queue> static void check_work_queue()
+{
+    auto endpoints = Queue::create();
+    require(endpoints.writers[0].try_emplace(42) == Queue::Result::success);
+    Payload out{};
+    require(endpoints.readers[1].try_read(out) == Queue::Result::success);
+    require(out.value == 42);
+}
+
 int main()
 {
+    check_work_queue<bring::MaskedMpmcQueue<Payload, 4, 2, 2>>();
+    check_work_queue<bring::RotatingMaskedMpmcQueue<Payload, 4, 2, 2>>();
     {
         auto [writer, subscriptions] = bring::SpmcQueue<Payload, 2>::create();
         auto reader = subscriptions.try_subscribe();

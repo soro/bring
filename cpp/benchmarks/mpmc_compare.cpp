@@ -1,7 +1,7 @@
 // Fixed-work 2P/2C comparison. Use an external process timeout when testing
 // progress; the measured loops deliberately contain only caller-controlled retries.
-#include "bring/experimental/masked_mpmc_queue.hpp"
-#include "bring/experimental/rotating_masked_mpmc_queue.hpp"
+#include "bring/masked_mpmc_queue.hpp"
+#include "bring/rotating_masked_mpmc_queue.hpp"
 #include "comparisons/broadcast_harness.hpp"
 #include "reader_padding.hpp"
 
@@ -112,9 +112,9 @@ Config parse(int argc, char **argv)
     return c;
 }
 
-using Masked = bring::experimental::MaskedMpmcQueue<Payload, capacity, 2, 2, block>;
-using Rotating = bring::experimental::RotatingMaskedMpmcQueue<Payload, capacity, 2, 2, block>;
-using ShortEpoch = bring::experimental::RotatingMaskedMpmcQueue<Payload, capacity, 2, 2, block, 2>;
+using Masked = bring::MaskedMpmcQueue<Payload, capacity, 2, 2, block>;
+using Rotating = bring::RotatingMaskedMpmcQueue<Payload, capacity, 2, 2, block>;
+using ShortEpoch = bring::RotatingMaskedMpmcQueue<Payload, capacity, 2, 2, block, 2>;
 
 // CLI limits put even the longest warmup plus timed phase below ticket exhaustion.
 static_assert(Masked::ticket_limit >= 2000000000);

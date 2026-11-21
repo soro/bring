@@ -6,46 +6,49 @@ namespace bring::detail
 {
 // Callback borrows must not overlap another operation on the same endpoint.
 // These checks, including their state, disappear in release builds.
-class SpscAccess
+class EndpointAccess
 {
 #ifndef NDEBUG
     bool active_ = false;
 #endif
 
   public:
-    SpscAccess() = default;
-    SpscAccess(const SpscAccess &) = delete;
-    SpscAccess &operator=(const SpscAccess &) = delete;
-
-    SpscAccess(SpscAccess &&other) noexcept
-    {
-        (void)other;
-        assert(!other.active_);
-    }
-    SpscAccess &operator=(SpscAccess &&other) noexcept
-    {
-        (void)other;
-        assert(!active_ && !other.active_);
-        return *this;
-    }
-    ~SpscAccess()
+    void assert_idle() const noexcept
     {
         assert(!active_);
+    }
+
+    EndpointAccess() = default;
+    EndpointAccess(const EndpointAccess &) = delete;
+    EndpointAccess &operator=(const EndpointAccess &) = delete;
+
+    EndpointAccess(EndpointAccess &&other) noexcept
+    {
+        other.assert_idle();
+    }
+    EndpointAccess &operator=(EndpointAccess &&other) noexcept
+    {
+        assert_idle();
+        other.assert_idle();
+        return *this;
+    }
+    ~EndpointAccess()
+    {
+        assert_idle();
     }
 
     class Guard
     {
 #ifndef NDEBUG
-        SpscAccess &access_;
+        EndpointAccess &access_;
 #endif
       public:
-        explicit Guard(SpscAccess &access) noexcept
+        explicit Guard(EndpointAccess &access) noexcept
 #ifndef NDEBUG
             : access_(access)
 #endif
         {
-            (void)access;
-            assert(!access.active_);
+            access.assert_idle();
 #ifndef NDEBUG
             access.active_ = true;
 #endif

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "bring/detail/endpoint_access.hpp"
 #include "bring/queue_options.hpp"
 
 #include <algorithm>
@@ -37,61 +38,6 @@ class BasicSpmcQueue
 
     static constexpr std::size_t segment_size = Capacity / reclamation_segments;
     static constexpr std::size_t closed_bit = std::size_t{1} << (std::numeric_limits<std::size_t>::digits - 1);
-
-    // Debug-only endpoint borrow checking, with no release-build state.
-    class Access
-    {
-#ifndef NDEBUG
-        bool active_ = false;
-#endif
-      public:
-        void check() const noexcept
-        {
-            assert(!active_);
-        }
-        Access() = default;
-        Access(const Access &) = delete;
-        Access &operator=(const Access &) = delete;
-        Access(Access &&other) noexcept
-        {
-            other.check();
-        }
-        Access &operator=(Access &&other) noexcept
-        {
-            check();
-            other.check();
-            return *this;
-        }
-        ~Access()
-        {
-            check();
-        }
-        class Guard
-        {
-#ifndef NDEBUG
-            Access &access_;
-#endif
-          public:
-            explicit Guard(Access &access) noexcept
-#ifndef NDEBUG
-                : access_(access)
-#endif
-            {
-                access.check();
-#ifndef NDEBUG
-                access.active_ = true;
-#endif
-            }
-            Guard(const Guard &) = delete;
-            Guard &operator=(const Guard &) = delete;
-            ~Guard()
-            {
-#ifndef NDEBUG
-                access_.active_ = false;
-#endif
-            }
-        };
-    };
 
     struct alignas(cache_line_size) Cursor
     {
@@ -190,7 +136,7 @@ class BasicSpmcQueue
     class alignas(cache_line_size) Writer
     {
         friend class BasicSpmcQueue;
-        [[no_unique_address]] Access access_;
+        [[no_unique_address]] EndpointAccess access_;
         std::shared_ptr<State> owner_;
         T *payload_;
         Counter pos_ = 0;
@@ -247,7 +193,7 @@ class BasicSpmcQueue
         [[nodiscard]] bool try_emplace(Args &&...args) noexcept
         {
             assert(owner_);
-            typename Access::Guard guard(access_);
+            EndpointAccess::Guard guard(access_);
             if (!prepare_write())
                 return false;
             const auto begin = pos_;
@@ -269,7 +215,7 @@ class BasicSpmcQueue
             requires(byte_copyable)
         {
             assert(owner_);
-            typename Access::Guard guard(access_);
+            EndpointAccess::Guard guard(access_);
             const auto count = writable_batch(values.size());
             if (count != 0)
             {
@@ -286,7 +232,7 @@ class BasicSpmcQueue
         [[nodiscard]] std::size_t produce_batch(std::size_t requested, F &&fill) noexcept
         {
             assert(owner_);
-            typename Access::Guard guard(access_);
+            EndpointAccess::Guard guard(access_);
             const auto count = writable_batch(requested);
             if (count != 0)
             {
@@ -306,7 +252,7 @@ class BasicSpmcQueue
     class alignas(cache_line_size) Reader
     {
         friend class Subscriptions;
-        [[no_unique_address]] Access access_;
+        [[no_unique_address]] EndpointAccess access_;
         std::shared_ptr<State> owner_;
         const T *payload_ = nullptr;
         Counter pos_ = 0;
@@ -381,12 +327,12 @@ class BasicSpmcQueue
         }
         ~Reader()
         {
-            access_.check();
+            access_.assert_idle();
             unpin();
         }
         void reset() noexcept
         {
-            access_.check();
+            access_.assert_idle();
             unpin();
             owner_.reset();
         }
@@ -396,7 +342,7 @@ class BasicSpmcQueue
         [[nodiscard]] bool try_consume(F &&consume) noexcept
         {
             assert(owner_);
-            typename Access::Guard guard(access_);
+            EndpointAccess::Guard guard(access_);
             if (!prepare_read())
                 return false;
             std::invoke(std::forward<F>(consume), *slot(pos_));
@@ -415,7 +361,7 @@ class BasicSpmcQueue
         [[nodiscard]] std::size_t consume_batch(std::size_t requested, F &&consume) noexcept
         {
             assert(owner_);
-            typename Access::Guard guard(access_);
+            EndpointAccess::Guard guard(access_);
             if (requested == 0 || !prepare_read())
                 return 0;
             const auto count = std::min(requested, forward_distance(limit_, pos_));

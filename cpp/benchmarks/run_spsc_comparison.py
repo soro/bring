@@ -68,7 +68,7 @@ def metadata(args, binary):
              ROOT / "cpp/benchmarks/reader_padding.hpp", ROOT / "cpp/benchmarks/comparisons/block_bounded_endpoints.hpp",
              ROOT / "cpp/benchmarks/comparisons/block_bounded_queue.cmake", include / "spmc_queue.hpp",
              include / "banked_spsc_queue.hpp", include / "two_tier_spsc_queue.hpp",
-             include / "queue_options.hpp", include / "detail/spsc_access.hpp"]
+             include / "queue_options.hpp", include / "detail/endpoint_access.hpp"]
     cpus = sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else []
     topology = {}
     for cpu in cpus:

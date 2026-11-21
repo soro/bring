@@ -29,12 +29,13 @@ template <typename T, std::size_t Capacity, std::size_t Producers, std::size_t C
     static_assert(Producers > 0 && Consumers > 0);
 
     using Ticket = std::uint64_t;
+    using CompletionWord = std::uint64_t;
     using Mask = std::uint32_t;
     static_assert(std::atomic<Ticket>::is_always_lock_free);
 
     static constexpr std::size_t cache_line_size = 64;
     static constexpr Ticket max_ticket = std::numeric_limits<Ticket>::max();
-    static constexpr Ticket mask_bits = (Ticket{1} << BlockSize) - 1;
+    static constexpr CompletionWord full_block_mask = (CompletionWord{1} << BlockSize) - 1;
     static constexpr Ticket ticket_limit = std::min<Ticket>(max_ticket >> BlockSize, max_ticket / Capacity) * Capacity;
 
     struct alignas(cache_line_size) ClaimCursor
@@ -55,12 +56,12 @@ template <typename T, std::size_t Capacity, std::size_t Producers, std::size_t C
     };
 
     static constexpr std::size_t blocks_per_lap = Capacity / BlockSize;
-    static_assert(blocks_per_lap <= std::numeric_limits<std::size_t>::max() / (2 * sizeof(std::atomic<Ticket>)));
-    struct alignas(cache_line_size) Row
+    static_assert(blocks_per_lap <= std::numeric_limits<std::size_t>::max() / (2 * sizeof(std::atomic<CompletionWord>)));
+    struct alignas(cache_line_size) CompletionRow
     {
         // Store consecutive blocks of each lap together. The two banks retain the
         // old suffix while slots in its released prefix enter the next lap.
-        std::array<std::atomic<Ticket>, 2 * blocks_per_lap> records{};
+        std::array<std::atomic<CompletionWord>, 2 * blocks_per_lap> words{};
     };
 
     union Slot
@@ -70,30 +71,30 @@ template <typename T, std::size_t Capacity, std::size_t Producers, std::size_t C
     };
     static_assert(sizeof(Slot) == sizeof(T));
 
-    std::array<Row, Producers> ready;
-    std::array<Row, Consumers> released;
+    std::array<CompletionRow, Producers> ready_rows;
+    std::array<CompletionRow, Consumers> released_rows;
     alignas(std::max(cache_line_size, alignof(T))) std::array<Slot, Capacity> payload;
 
-    static constexpr std::size_t index(Ticket ticket) noexcept
+    static constexpr std::size_t slot_index(Ticket ticket) noexcept
     {
         return ticket & (Capacity - 1);
     }
 
-    static constexpr std::size_t record_index(Ticket ticket) noexcept
+    static constexpr std::size_t word_index(Ticket ticket) noexcept
     {
         return (ticket / BlockSize) & (2 * blocks_per_lap - 1);
     }
 
-    template <std::size_t Participants> static Mask acquire_mask(const std::array<Row, Participants> &rows, Ticket peer_ticket) noexcept
+    template <std::size_t Participants> static Mask acquire_mask(const std::array<CompletionRow, Participants> &rows, Ticket peer_ticket) noexcept
     {
-        const auto word = record_index(peer_ticket);
+        const auto index = word_index(peer_ticket);
         const Ticket lap = peer_ticket / Capacity;
         Mask observed = 0;
         for (const auto &row : rows)
         {
-            const Ticket record = row.records[word].load(std::memory_order_acquire);
-            if ((record >> BlockSize) == lap)
-                observed |= static_cast<Mask>(record & mask_bits);
+            const CompletionWord word = row.words[index].load(std::memory_order_acquire);
+            if ((word >> BlockSize) == lap)
+                observed |= static_cast<Mask>(word & full_block_mask);
         }
         return observed;
     }
@@ -103,7 +104,7 @@ template <typename T, std::size_t Capacity, std::size_t Producers, std::size_t C
     bool final_lap_retired(Ticket epoch_limit) const noexcept
     {
         for (Ticket block = epoch_limit - Capacity; block < epoch_limit; block += BlockSize)
-            if (acquire_mask(released, block) != mask_bits)
+            if (acquire_mask(released_rows, block) != full_block_mask)
                 return false;
         return true;
     }
@@ -115,25 +116,27 @@ template <typename T, std::size_t Capacity, std::size_t Producers, std::size_t C
         const auto clear = [](auto &rows) noexcept
         {
             for (auto &row : rows)
-                for (auto &record : row.records)
-                    record.store(0, std::memory_order_relaxed);
+                for (auto &word : row.words)
+                    word.store(0, std::memory_order_relaxed);
         };
-        clear(ready);
-        clear(released);
+        clear(ready_rows);
+        clear(released_rows);
     }
 
     struct LocalProgress
     {
-        Ticket claim_limit = 0; // Exclusive acquired end. Every cached range stays within one logical block.
-        Ticket record = 0;      // Full lap tag and this endpoint's completed bits in that block.
-        std::atomic<Ticket> *publication = nullptr;
+        // Exclusive upper bound on a range this endpoint can attempt to claim.
+        Ticket cached_claim_end = 0;
+        // This block's lap tag and the bits completed by this endpoint.
+        CompletionWord completion_word = 0;
+        std::atomic<CompletionWord> *completion_target = nullptr;
 
-        template <bool Writing, Ticket EpochLimit = ticket_limit> Result claim(const MaskedMpmcStorage &storage, CursorPair &cursors, Row &mine, Ticket &ticket) noexcept
+        template <bool Writing, Ticket EpochLimit = ticket_limit> Result claim(const MaskedMpmcStorage &storage, CursorPair &cursors, CompletionRow &own_row, Ticket &ticket) noexcept
         {
             static_assert(EpochLimit >= Capacity && EpochLimit <= ticket_limit && EpochLimit % Capacity == 0);
             auto &next = Writing ? cursors.write.next : cursors.read.next;
             ticket = next.load(std::memory_order_relaxed);
-            if (ticket >= claim_limit)
+            if (ticket >= cached_claim_end)
             {
                 if (ticket == EpochLimit)
                     return Result::exhausted;
@@ -145,31 +148,31 @@ template <typename T, std::size_t Capacity, std::size_t Producers, std::size_t C
                     if (ticket < Capacity)
                         end = block_begin + BlockSize;
                     else
-                        end = ticket + std::countr_one(acquire_mask(storage.released, ticket - Capacity) >> (ticket % BlockSize));
+                        end = ticket + std::countr_one(acquire_mask(storage.released_rows, ticket - Capacity) >> (ticket % BlockSize));
                 }
                 else
-                    end = ticket + std::countr_one(acquire_mask(storage.ready, ticket) >> (ticket % BlockSize));
+                    end = ticket + std::countr_one(acquire_mask(storage.ready_rows, ticket) >> (ticket % BlockSize));
                 if (ticket == end)
                     return Result::unavailable;
 
                 // The prior bound lies inside or just past its block. At or
                 // before this block's start it cannot refer to this block.
-                if (claim_limit <= block_begin)
+                if (cached_claim_end <= block_begin)
                 {
-                    record = (ticket / Capacity) << BlockSize;
-                    publication = &mine.records[record_index(ticket)];
+                    completion_word = (ticket / Capacity) << BlockSize;
+                    completion_target = &own_row.words[word_index(ticket)];
                 }
-                claim_limit = end;
+                cached_claim_end = end;
             }
-            // Row acquires certify the payload; the CAS assigns exclusive ownership.
+            // Acquiring peer rows orders payload access. The CAS assigns the ticket to one endpoint.
             // On a lost claim, the endpoint can still use its certified prefix.
             return next.compare_exchange_strong(ticket, ticket + 1, std::memory_order_relaxed) ? Result::success : Result::unavailable;
         }
 
-        void publish(Ticket ticket) noexcept
+        void mark_complete(Ticket ticket) noexcept
         {
-            record |= Mask{1} << (ticket % BlockSize);
-            publication->store(record, std::memory_order_release);
+            completion_word |= Mask{1} << (ticket % BlockSize);
+            completion_target->store(completion_word, std::memory_order_release);
         }
     };
 };

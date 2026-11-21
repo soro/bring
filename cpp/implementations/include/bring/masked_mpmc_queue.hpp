@@ -1,7 +1,7 @@
 #pragma once
 
 #include "bring/detail/masked_mpmc_storage.hpp"
-#include "bring/detail/spsc_access.hpp"
+#include "bring/detail/endpoint_access.hpp"
 
 #include <algorithm>
 #include <array>
@@ -13,7 +13,7 @@
 #include <type_traits>
 #include <utility>
 
-namespace bring::experimental
+namespace bring
 {
 
 // Bounded work queue. Consumers claim in FIFO order and may finish in a
@@ -59,10 +59,10 @@ template <typename T, std::size_t Capacity, std::size_t Producers, std::size_t C
         friend class MaskedMpmcQueue;
         friend struct Endpoints;
         std::shared_ptr<State> owner_;
-        typename Storage::Row *row_;
+        typename Storage::CompletionRow *row_;
         typename Storage::LocalProgress progress_;
-        [[no_unique_address]] detail::SpscAccess access_;
-        Writer(const std::shared_ptr<State> &state, std::size_t id) noexcept : owner_(state), row_(&state->storage.ready[id]) {}
+        [[no_unique_address]] detail::EndpointAccess access_;
+        Writer(const std::shared_ptr<State> &state, std::size_t id) noexcept : owner_(state), row_(&state->storage.ready_rows[id]) {}
 
       public:
         Writer(Writer &&) noexcept = default;
@@ -73,13 +73,13 @@ template <typename T, std::size_t Capacity, std::size_t Producers, std::size_t C
         [[nodiscard]] Result try_emplace(Args &&...args) noexcept
         {
             assert(owner_);
-            detail::SpscAccess::Guard guard(access_);
+            detail::EndpointAccess::Guard guard(access_);
             Ticket ticket;
             const auto result = progress_.template claim<true>(owner_->storage, owner_->cursors, *row_, ticket);
             if (result == Result::success)
             {
-                std::construct_at(std::addressof(owner_->storage.payload[Storage::index(ticket)].value), std::forward<Args>(args)...);
-                progress_.publish(ticket);
+                std::construct_at(std::addressof(owner_->storage.payload[Storage::slot_index(ticket)].value), std::forward<Args>(args)...);
+                progress_.mark_complete(ticket);
             }
             return result;
         }
@@ -96,10 +96,10 @@ template <typename T, std::size_t Capacity, std::size_t Producers, std::size_t C
         friend class MaskedMpmcQueue;
         friend struct Endpoints;
         std::shared_ptr<State> owner_;
-        typename Storage::Row *row_;
+        typename Storage::CompletionRow *row_;
         typename Storage::LocalProgress progress_;
-        [[no_unique_address]] detail::SpscAccess access_;
-        Reader(const std::shared_ptr<State> &state, std::size_t id) noexcept : owner_(state), row_(&state->storage.released[id]) {}
+        [[no_unique_address]] detail::EndpointAccess access_;
+        Reader(const std::shared_ptr<State> &state, std::size_t id) noexcept : owner_(state), row_(&state->storage.released_rows[id]) {}
 
       public:
         Reader(Reader &&) noexcept = default;
@@ -110,14 +110,14 @@ template <typename T, std::size_t Capacity, std::size_t Producers, std::size_t C
         [[nodiscard]] Result try_consume(F &&consume) noexcept
         {
             assert(owner_);
-            detail::SpscAccess::Guard guard(access_);
+            detail::EndpointAccess::Guard guard(access_);
             Ticket ticket;
             const auto result = progress_.template claim<false>(owner_->storage, owner_->cursors, *row_, ticket);
             if (result == Result::success)
             {
-                const T &value = owner_->storage.payload[Storage::index(ticket)].value;
+                const T &value = owner_->storage.payload[Storage::slot_index(ticket)].value;
                 std::invoke(std::forward<F>(consume), value);
-                progress_.publish(ticket);
+                progress_.mark_complete(ticket);
             }
             return result;
         }
@@ -172,4 +172,4 @@ template <typename T, std::size_t Capacity, std::size_t Producers, std::size_t C
     MaskedMpmcQueue() = delete;
 };
 
-} // namespace bring::experimental
+} // namespace bring

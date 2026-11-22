@@ -7,3 +7,7 @@
 pub mod queues {
     pub mod spsc;
 }
+
+pub mod buffers {
+    pub mod spsc;
+}

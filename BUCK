@@ -11,11 +11,11 @@ alias(
 
 alias(
     name = "rust-bring",
-    actual = "//rust/implementations/bring:bring",
+    actual = "//rust:bring",
     visibility = ["PUBLIC"],
 )
 
 alias(
     name = "rust-tests",
-    actual = "//rust/implementations/bring:spsc_queue_test",
+    actual = "//rust:spsc_queue_test",
 )

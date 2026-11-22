@@ -1,8 +1,8 @@
 cxx_library(
     name = "bring",
     exported_headers = {
-        path[len("implementations/include/"):]: path
-        for path in glob(["implementations/include/**/*.hpp"])
+        path[len("include/"):]: path
+        for path in glob(["include/**/*.hpp"])
     },
     header_namespace = "",
     visibility = ["PUBLIC"],

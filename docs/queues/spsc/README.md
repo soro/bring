@@ -5,8 +5,8 @@ single-producer, single-consumer endpoint API. Choose the publication scheme by 
 
 | Queue | Individual header | Shared publication metadata |
 | --- | --- | --- |
-| `bring::BankedSpscQueue` | [banked_spsc_queue.hpp](../../../cpp/implementations/include/bring/queues/spsc/banked_spsc_queue.hpp) | One cache line per bank, up to eight banks |
-| `bring::TwoTierSpscQueue` | [two_tier_spsc_queue.hpp](../../../cpp/implementations/include/bring/queues/spsc/two_tier_spsc_queue.hpp) | Two cache lines, one for the exact end and one for the completed-block end |
+| `bring::BankedSpscQueue` | [banked_spsc_queue.hpp](../../../cpp/include/bring/queues/spsc/banked_spsc_queue.hpp) | One cache line per bank, up to eight banks |
+| `bring::TwoTierSpscQueue` | [two_tier_spsc_queue.hpp](../../../cpp/include/bring/queues/spsc/two_tier_spsc_queue.hpp) | Two cache lines, one for the exact end and one for the completed-block end |
 
 `bring::SpscQueue` is an alias for the banked type. Code that used the old
 `bring::experimental::DualCursorSpscQueue` alias can include
@@ -201,45 +201,9 @@ occupies 128 bytes with 64-byte cache lines at any stride.
 The [SPSC experiment notes](experiments.md) compare singleton publication
 with a dedicated one-item implementation and record the proposed follow-up experiments.
 
-Build the standalone probe with `BRING_BUILD_BENCHMARKS=ON`. For generated
-assembly, from the repository root:
-
-```sh
-clang++ -std=c++23 -O3 -DNDEBUG -march=native -Icpp/implementations/include \
-  -S -masm=intel cpp/benchmarks/queues/spsc/spsc_codegen.cpp -o /tmp/bring-clang.s
-g++ -std=c++23 -O3 -DNDEBUG -march=native -Icpp/implementations/include \
-  -S -masm=intel cpp/benchmarks/queues/spsc/spsc_codegen.cpp -o /tmp/bring-gcc.s
-```
-
-The two `spsc_write` / `spsc_read` entry points use 64-byte payloads, capacity
-16384, four reader segments, four-item publication blocks, and eight banks. Reads
-sum all eight words rather than merely presenting the compiler with a payload
-address. Inspect callees as well as wrappers: a compiler can outline a callback
-instantiation. Generated instruction counts depend on the caller and target.
-
-On the local Clang 22.1.8 x86-64 build, the ordinary successful standalone write
-path has 20 instructions. This count includes branch instructions, `vzeroupper`,
-and `ret`; it excludes the capacity refresh path. It is an instruction count,
-not a micro-op count or a latency prediction.
-The stores are ordinary x86 stores; these entry points contain no locked RMW,
-pause instruction, or lifetime-helper call. GCC output was inspected separately;
-these numeric counts describe only the stated Clang build.
-
-```sh
-# Deterministic queue work, without inter-core coherence effects:
-perf stat -e instructions:u,cycles:u,branches:u \
-  ./build/clang-mold-release/cpp/benchmarks/spsc_probe --items 10000000
-
-# Correctness/transfer workload; all accepted items are drained and checked:
-./build/clang-mold-release/cpp/benchmarks/spsc_probe \
-  --items 1000000 --batch 4 --threaded
-```
-
-The probe performs payload generation and full validation, so its process-wide
-instruction count includes that client work. Its optional two-thread retry loops
-have no pauses, sleeps, yields, or consumer-work tuning. Timing output is a
-diagnostic, not evidence of a universal winning policy. The preserved comparison
-programs and historical Rust results use their original, different workloads.
+Run the probe and assembly comparisons from the separate `bring-bench`
+checkout. The standalone CMake target is `spsc_probe`, and the source for
+the assembly wrappers is `cpp/queues/spsc/spsc_codegen.cpp`.
 
 ## Validation
 

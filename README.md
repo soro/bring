@@ -15,16 +15,14 @@ reader can consume several frames after acquiring one published end.
 `InlineHeaderSpmcByteRing` publishes each frame through its aligned length word.
 Inline led the primary tiny-record workloads, while size-weighted banking led
 the 508-byte and mixed workloads with readers padded to their own writer’s
-successful instruction count plus one. [Benchmark results](docs/benchmarks/results/2026-11-21-spmc-byte-publication/README.md)
+successful instruction count plus one. [Benchmark results](https://github.com/soro/bring/blob/2965b5064063703e2e312ee8b3b671676fc28750/docs/benchmarks/results/2026-11-21-spmc-byte-publication/README.md)
 
 ## Layout
 
-C++ implementations live under `cpp/implementations/include/bring/`. The
+C++ implementations live under `cpp/include/bring/`. The
 `queues/` and `buffers/` directories group headers by `spsc/`, `spmc/` or
-`mpmc/` as applicable. Tests, benchmark drivers and design guides use the
-same categories under `cpp/tests/`, `cpp/benchmarks/` and `docs/`.
-External adapters live in `cpp/benchmarks/comparisons/`. The Rust SPSC
-queue variants live in `rust/implementations/bring/src/queues/spsc/`.
+`mpmc/` as applicable. Tests and design guides use the same categories under `cpp/tests/` and `docs/`. The Rust SPSC
+queue variants live in `rust/src/queues/spsc/`.
 
 ## C++
 
@@ -50,62 +48,13 @@ if (writer.try_write(42)) {
 }
 ```
 
-## Probes and benchmarks
+## Benchmarks
 
-```sh
-cmake --preset clang-mold-release -DBRING_BUILD_BENCHMARKS=ON
-cmake --build --preset clang-mold-release --parallel
-./build/clang-mold-release/cpp/benchmarks/spsc_probe --items 1000000
-./build/clang-mold-release/cpp/benchmarks/spsc_probe --batch 4 --threaded
-```
-
-For variable-length records, `spsc_byte_compare` compares the SPSC buffers with
-Aeron and Quill when those adapters are available. `spmc_byte_compare`
-compares the two broadcast buffers and optional Firedancer Tango. The broadcast
-runner can compare light readers with readers calibrated to each implementation’s
-writer instruction count plus one. [Broadcast benchmark instructions](docs/buffers/spmc/README.md#running-the-comparison)
-
-The `spsc_probe` executable checks every word of every payload and drains every accepted item.
-The default mode uses one thread for reproducible instruction profiling; it does
-not measure coherence costs. `--threaded` exercises inter-thread transfer with
-plain retries. Optional `--writer-cpu N --reader-cpu N` affinity settings fail
-explicitly if unavailable. There is no pacing or simulated consumer work.
-
-See [probe instructions and publication costs](docs/queues/spsc/README.md#assembly-and-probes).
-The [broadcast harness](docs/benchmarks/BROADCAST_HARNESS.md) uses fixed message
-counts, complete draining, full-payload checksums, explicit CPU affinity, and
-manual elapsed timing. Separate validation builds check every delivery. The SPMC
-cases cover two, four, and eight reclamation segments. The optional Disruptor
-adapter uses the same workload. The Folly/BBQ SPSC comparisons use their own
-consumption and waiting policies.
-
-The [publication comparison](docs/benchmarks/SPSC_PUBLICATION_COMPARISON.md)
-reviews those workloads and evaluates the two-tier publisher
-against eight banks and a single-position control. `spsc_compare` and its
-separate validation/diagnostic executable support matched geometry, independent
-client work, bursts, payload sizes, and batch APIs. The Python runner preserves
-shuffled repetitions and environment details.
-
-The [scalar and MPMC comparison](docs/benchmarks/BLOCK_BOUNDED_COMPARISON.md)
-includes a pinned `block-bounded-queue` competitor, one-subscriber broadcast,
-and a two-producer, two-consumer work-sharing workload. The work-sharing
-comparison also supports the native C++ Disruptor worker pool. Each runs
-with zero and sixteen reader-side NOPs per delivery.
-
-To build the imported C++ comparison executables, install Google Benchmark or
-supply dependency checkouts. Existing sibling dependencies can be reused:
-
-```sh
-cmake --preset clang-mold-release -DBRING_BUILD_BENCHMARKS=ON \
-  -DBRING_BUILD_COMPARISONS=ON \
-  -DBRING_COMPARISON_DEPS_DIR="$PWD/../bring-benchmarks/contrib"
-cmake --build --preset clang-mold-release --parallel
-```
-
-The comparison dependencies are documented in [the input versions](docs/benchmarks/VERSIONS.md).
-Google Benchmark is required only for comparisons; missing Folly, BBQ, or
-Disruptor headers disable their respective optional comparisons. Dependencies
-are not downloaded by comparison configuration.
+The independent `bring-bench` project contains the workloads, external adapters,
+instruction-count probes, padding calibrator and published measurements for both
+languages. Its `deps/bring` submodule selects the library revision. A normal
+Bring build only needs the library and, when enabled, its correctness tests.
+[Benchmark repository](https://github.com/soro/bring-benchmarks)
 
 ## Reproducing earlier experiments
 
@@ -120,7 +69,7 @@ cd ../bring-byte-experiments
 ```
 
 Commit `93763ed` preserves the earlier fixed-size queue experiments.
-The [original broadcast byte-buffer prototype](cpp/implementations/include/bring/buffers/spmc/legacy/optimized_broadcast_buffer.hpp)
+The [original broadcast byte-buffer prototype](cpp/include/bring/buffers/spmc/legacy/optimized_broadcast_buffer.hpp)
 is kept for future work. Its [design notes](docs/queues/spmc/README.md#what-was-unsafe-in-the-earlier-experiments)
 describe the reuse problems that prompted the current segment-pin protocol.
 
@@ -129,14 +78,9 @@ describe the reuse problems that prompted the current segment-pin protocol.
 ```sh
 cargo test --workspace
 cargo test -p bring --features loom
-cargo run --release -p bring-benchmarks-rust --bin benchmark_spsc -- \
-  --items 1000000 --repetitions 1 --validate
 ```
 
-The default Cargo member is the library. `--workspace` includes the benchmark
-crate. The Rust benchmark compares a single publication cursor, a fine and a
-coarse cursor, and an array of per-block cursors. All three Rust queues run in
-threaded and same-thread cases alongside `rtrb`.
+The Rust library builds from `rust/Cargo.toml`. Both languages can be built and tested independently.
 
 ## Buck2
 

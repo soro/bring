@@ -1,4 +1,3 @@
 [workspace]
-members = ["rust/implementations/bring", "rust/benchmarks"]
-default-members = ["rust/implementations/bring"]
+members = ["rust"]
 resolver = "3"

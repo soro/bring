@@ -7,14 +7,14 @@ eventually stop the writer.
 
 | Choose | Frame layout | How a reader discovers available records |
 | --- | --- | --- |
-| [`SizeWeightedSpmcByteRing`](../../../cpp/implementations/include/bring/buffers/spmc/size_weighted_spmc_byte_ring.hpp) | A four-byte length immediately followed by payload, packed at byte granularity | Acquires a byte end from one of eight banks, then walks records up to that end |
-| [`InlineHeaderSpmcByteRing`](../../../cpp/implementations/include/bring/buffers/spmc/inline_header_spmc_byte_ring.hpp) | A four-byte aligned header, payload, and zero to three alignment bytes | Acquires the length directly from the next header |
+| [`SizeWeightedSpmcByteRing`](../../../cpp/include/bring/buffers/spmc/size_weighted_spmc_byte_ring.hpp) | A four-byte length immediately followed by payload, packed at byte granularity | Acquires a byte end from one of eight banks, then walks records up to that end |
+| [`InlineHeaderSpmcByteRing`](../../../cpp/include/bring/buffers/spmc/inline_header_spmc_byte_ring.hpp) | A four-byte aligned header, payload, and zero to three alignment bytes | Acquires the length directly from the next header |
 
 Inline led every four-byte workload and every unpadded mixed-size workload in
 the six-policy comparison on a Ryzen 7 6800H. Size-weighted banking led every
 508-byte and mixed-size workload with readers padded to their own writer's
 instruction count plus one. These measurements used one, two and four
-subscribers. [Measurements and client workloads](../../benchmarks/results/2026-11-21-spmc-byte-publication/README.md)
+subscribers. [Measurements and client workloads](https://github.com/soro/bring/blob/2965b5064063703e2e312ee8b3b671676fc28750/docs/benchmarks/results/2026-11-21-spmc-byte-publication/README.md)
 
 ## API and ownership
 
@@ -113,32 +113,16 @@ fit alone does not trigger rollover. [Rollover and subscription tests](../../../
 
 ## Running the comparison
 
-Build `spmc_byte_compare` with `BRING_BUILD_BENCHMARKS=ON`. The runner
-uses `adapt128` for size-weighted banking and `inline` for inline headers.
-To measure zero padding alongside writer+1, generate a calibration for the
-actual executable on the measurement host. The Linux x86-64 calibrator uses
-a user-mode retired-instruction counter and traces its own child process.
-Choose CPU numbers from distinct physical cores on your machine.
-
-```sh
-bench=build/clang-mold-release/cpp/benchmarks/spmc_byte_compare
-runners=cpp/benchmarks/buffers/spmc
-python3 "$runners/calibrate_spmc_byte_padding.py" --binary "$bench" \
-  --cpus 2,4 --policies adapt128 inline --output /tmp/bring-broadcast-padding.json
-python3 "$runners/run_spmc_byte_comparison.py" --binary "$bench" \
-  --cpus 2,4,6,8,10 --policies adapt128 inline \
-  --calibration /tmp/bring-broadcast-padding.json --output /tmp/bring-broadcast.jsonl
-```
-
-For an unpadded comparison, pass `--reader-padding 0` to the runner. With
-the optional Firedancer adapter enabled, include `tango` in the policy list
-for both calibration and timing. [Tango build configuration](../../benchmarks/results/2026-11-21-spmc-byte-tango/README.md#reproduce)
+The `spmc_byte_compare` target lives in `bring-bench`. Its runner uses
+`adapt128` for size-weighted banking and `inline` for inline publication.
+For writer+1 runs, calibrate each implementation and trace against that
+executable before measuring throughput. [Benchmark repository](https://github.com/soro/bring-benchmarks)
 
 ## Earlier designs
 
 Commit `4cd424c` preserves the two-tier, fixed-record, in-bank seal and
 folded-offset policies and the measurements that compared them. The original
 broadcast byte ring remains available for future work under
-[`buffers/spmc/legacy`](../../../cpp/implementations/include/bring/buffers/spmc/legacy/optimized_broadcast_buffer.hpp).
+[`buffers/spmc/legacy`](../../../cpp/include/bring/buffers/spmc/legacy/optimized_broadcast_buffer.hpp).
 Its [reuse and registration notes](../../queues/spmc/README.md#what-was-unsafe-in-the-earlier-experiments)
 explain why the retained buffers use the pin protocol above.

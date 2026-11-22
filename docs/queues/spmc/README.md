@@ -212,18 +212,9 @@ and readers access adjacent items. No cursor arrangement removes that cost.
 
 ## Assembly and verification
 
-`cpp/benchmarks/queues/spmc/spmc_codegen.cpp` exposes stable entry points for the current
-SPMC queue with 64-byte payloads. Commit `93763ed` also contains the original
-fixed-size experiment's entry points used for the side-by-side counts below.
-Generate assembly in this checkout with the commands below. At the archived commit, use
-`cpp/benchmarks/spmc_codegen.cpp` as the source.
-
-```sh
-clang++ -std=c++23 -O3 -DNDEBUG -DBRING_CACHE_LINE_SIZE=64 -S -masm=intel \
-  -Icpp/implementations/include cpp/benchmarks/queues/spmc/spmc_codegen.cpp -o /tmp/spmc-clang.s
-g++ -std=c++23 -O3 -DNDEBUG -DBRING_CACHE_LINE_SIZE=64 -S -masm=intel \
-  -Icpp/implementations/include cpp/benchmarks/queues/spmc/spmc_codegen.cpp -o /tmp/spmc-gcc.s
-```
+In `bring-bench`, `cpp/queues/spmc/spmc_codegen.cpp` exposes the entry
+points for inspecting 64-byte payloads. Bring commit `93763ed` preserves
+the earlier implementation used for the comparison below.
 
 With Clang 22 and GCC 16 on x86-64, the candidate's ordinary write and cached read
 are fully inlined, with no stack spills or locked instructions on those paths.

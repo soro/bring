@@ -151,7 +151,7 @@ For 16,384 slots, 32 slots per block and two endpoints on each side, that is
   head can stop consumption, and a stalled consumer can eventually stop slot
   reuse. Delivery depends on ticket owners finishing their work.
 
-See the [rotating queue header](../../../cpp/implementations/include/bring/queues/mpmc/rotating_masked_mpmc_queue.hpp)
-for endpoints and rotation, the [shared storage header](../../../cpp/implementations/include/bring/queues/mpmc/detail/masked_mpmc_storage.hpp)
+See the [rotating queue header](../../../cpp/include/bring/queues/mpmc/rotating_masked_mpmc_queue.hpp)
+for endpoints and rotation, the [shared storage header](../../../cpp/include/bring/queues/mpmc/detail/masked_mpmc_storage.hpp)
 for claims and masks, and the [queue tests](../../../cpp/tests/queues/mpmc/test_masked_mpmc_queue.cpp)
 for the held-callback and dormant-endpoint examples.

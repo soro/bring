@@ -1,11 +1,16 @@
-#include "bring/masked_mpmc_queue.hpp"
-#include "bring/optimized_broadcast_buffer.hpp"
-#include "bring/rotating_masked_mpmc_queue.hpp"
-#include "bring/spmc_queue.hpp"
-#include "bring/spsc_queue.hpp"
+#include "bring/buffers/spmc/inline_header_spmc_byte_ring.hpp"
+#include "bring/buffers/spmc/legacy/optimized_broadcast_buffer.hpp"
+#include "bring/buffers/spmc/size_weighted_spmc_byte_ring.hpp"
+#include "bring/buffers/spsc/record_banked_spsc_byte_ring.hpp"
+#include "bring/queues/mpmc/masked_mpmc_queue.hpp"
+#include "bring/queues/mpmc/rotating_masked_mpmc_queue.hpp"
+#include "bring/queues/spmc/spmc_queue.hpp"
+#include "bring/queues/spsc/spsc_queue.hpp"
 
+#include <cstddef>
 #include <cstdlib>
 #include <cstring>
+#include <span>
 #include <type_traits>
 
 static void require(bool condition)
@@ -48,8 +53,31 @@ template <typename Queue> static void check_work_queue()
     require(out.value == 42);
 }
 
+template <typename Writer, typename Reader> static void check_byte_record(Writer &writer, Reader &reader)
+{
+    require(writer.try_write(1, [](std::span<std::byte> bytes) noexcept { bytes.front() = std::byte{42}; }));
+    require(reader.try_consume([](std::span<const std::byte> bytes) noexcept
+    {
+        require(bytes.size() == 1 && bytes.front() == std::byte{42});
+    }));
+}
+
+template <typename Buffer> static void check_broadcast_buffer()
+{
+    auto [writer, subscriptions] = Buffer::create();
+    auto reader = subscriptions.try_subscribe();
+    require(reader.has_value());
+    check_byte_record(writer, *reader);
+}
+
 int main()
 {
+    check_broadcast_buffer<bring::SizeWeightedSpmcByteRing<1024, 4>>();
+    check_broadcast_buffer<bring::InlineHeaderSpmcByteRing<1024, 4>>();
+    {
+        auto [writer, reader] = bring::RecordBankedSpscByteRing<1024, 4>::create();
+        check_byte_record(writer, reader);
+    }
     check_work_queue<bring::MaskedMpmcQueue<Payload, 4, 2, 2>>();
     check_work_queue<bring::RotatingMaskedMpmcQueue<Payload, 4, 2, 2>>();
     {

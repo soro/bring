@@ -5,7 +5,7 @@ one subscriber to the SPMC broadcast queue, and `block-bounded-queue` in its
 lossless `RETRY_NEW` mode. Every reader receives the same ordered stream.
 With more subscribers, Bring SPMC delivers each item to every subscriber.
 The external queue delivers each item to one consumer. The separate 2P/2C
-benchmark therefore compares it with the [two masked MPMC queues](../masked_mpmc_queue.md).
+benchmark therefore compares it with the [two masked MPMC queues](../queues/mpmc/masked.md).
 
 ## Building the comparison
 
@@ -72,15 +72,15 @@ invocation writes to a new directory. The MPMC runner runs diagnostics first
 and then records timing repetitions in a new JSONL file.
 
 ```sh
-python3 cpp/benchmarks/run_spsc_comparison.py --suite block-bounded-queue \
+python3 cpp/benchmarks/queues/spsc/run_spsc_comparison.py --suite block-bounded-queue \
   --blocks 8 64 --payloads 64 --writer-cpu 2 --reader-cpu 4 \
   --items 33554432 --repetitions 5 --seed 20261120 --output /tmp/bring-one-reader-64
-python3 cpp/benchmarks/run_spsc_comparison.py --suite block-bounded-queue \
+python3 cpp/benchmarks/queues/spsc/run_spsc_comparison.py --suite block-bounded-queue \
   --blocks 8 --payloads 8 --writer-cpu 2 --reader-cpu 4 \
   --items 134217728 --repetitions 5 --seed 20261121 --output /tmp/bring-one-reader-8
-python3 cpp/benchmarks/run_mpmc_comparison.py --cpus 2,4,6,8 --items 4194304 \
+python3 cpp/benchmarks/queues/mpmc/run_mpmc_comparison.py --cpus 2,4,6,8 --items 4194304 \
   --seed 20261120 --output /tmp/bring-2p2c.jsonl
-python3 cpp/benchmarks/run_mpmc_comparison.py --cpus 0,10,12,14 --items 16777216 \
+python3 cpp/benchmarks/queues/mpmc/run_mpmc_comparison.py --cpus 0,10,12,14 --items 16777216 \
   --seed 20261121 --output /tmp/bring-2p2c-confirmation.jsonl
 ```
 
@@ -94,7 +94,7 @@ and a two-lap rotation interval. With 0 and 16 reader NOPs, eight timed rounds
 balance both trial position and preceding case across all eight cases.
 
 ```sh
-python3 cpp/benchmarks/run_mpmc_comparison.py --short-rotation --cpus 2,4,6,8 \
+python3 cpp/benchmarks/queues/mpmc/run_mpmc_comparison.py --short-rotation --cpus 2,4,6,8 \
   --items 16777216 --repetitions 8 --seed 20261124 --output /tmp/bring-mpmc-rotation.jsonl
 ```
 
@@ -122,7 +122,7 @@ cmake --preset clang-mold-release -DBRING_BUILD_BENCHMARKS=ON \
   -DBRING_BLOCK_BOUNDED_QUEUE_SOURCE_DIR="$PWD/../block-bounded-queue" \
   -DBRING_WORKER_POOL_DISRUPTOR_SOURCE_DIR="$PWD/../Disruptor-cpp"
 cmake --build --preset clang-mold-release --parallel --target mpmc_compare mpmc_compare_diagnostics
-python3 cpp/benchmarks/run_mpmc_comparison.py --disruptor --short-rotation --cpus 2,4,6,8 \
+python3 cpp/benchmarks/queues/mpmc/run_mpmc_comparison.py --disruptor --short-rotation --cpus 2,4,6,8 \
   --items 16777216 --repetitions 10 --seed 20261126 --output /tmp/bring-mpmc-disruptor.jsonl
 ```
 
@@ -156,7 +156,7 @@ includes the masked queue on the same cores.
 cmake --build --preset clang-mold-release --parallel --target \
   mpmc_compare mpmc_compare_diagnostics \
   mpmc_compare_unrepaired_invalid mpmc_compare_unrepaired_invalid_diagnostics
-python3 cpp/benchmarks/run_mpmc_comparison.py --compare-unrepaired \
+python3 cpp/benchmarks/queues/mpmc/run_mpmc_comparison.py --compare-unrepaired \
   --cpus 2,4,6,8 --items 16777216 --repetitions 8 --seed 20261122 \
   --output /tmp/bring-bbq-repair-cost.jsonl
 ```

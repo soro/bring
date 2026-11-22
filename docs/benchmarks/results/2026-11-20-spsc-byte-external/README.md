@@ -114,6 +114,8 @@ capacity. [Measured capacities](capacity.jsonl)
 
 ## Method and reproduction
 
+Commit `4cd424c` preserves the source layout used by these commands. [Worktree instructions](../../../../README.md#reproducing-earlier-experiments)
+
 The writer initialized every payload byte in place. The timed reader summed
 the four-byte sequence number and executed zero or sixteen inline NOPs inside
 the callback. Each delivery made one record available to the client. Neither

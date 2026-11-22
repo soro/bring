@@ -56,6 +56,8 @@ leaves 4,103 bytes of unused segment tails at that point.
 
 ## Measurement and reproduction
 
+Commit `4cd424c` preserves the source layout used by these commands. [Worktree instructions](../../../../README.md#reproducing-earlier-experiments)
+
 Clang 22.1.8 built one x86-64 release binary with `-O3 -DNDEBUG` for an AMD
 Ryzen 7 6800-series host with a shared 16 MiB L3. The CPU governor was
 `powersave`. Each pair used distinct physical cores. The two placements ran

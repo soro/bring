@@ -5,9 +5,9 @@ use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use bring::spsc_queue::SpscQueue;
-use bring::spsc_queue_block_array::SpscQueue as BlockArraySpscQueue;
-use bring::spsc_queue_single_cursor::SpscQueue as SingleCursorSpscQueue;
+use bring::queues::spsc::block_array::SpscQueue as BlockArraySpscQueue;
+use bring::queues::spsc::single_cursor::SpscQueue as SingleCursorSpscQueue;
+use bring::queues::spsc::two_tier::SpscQueue;
 use rtrb::RingBuffer;
 
 const QUEUE_SIZE: usize = 16_384;

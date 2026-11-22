@@ -1,5 +1,5 @@
 #include "../benchmarks/comparisons/broadcast_adapters.hpp"
-#include "bring/spmc_queue.hpp"
+#include "bring/queues/spmc/spmc_queue.hpp"
 
 #include <gtest/gtest.h>
 

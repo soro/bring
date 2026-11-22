@@ -1,4 +1,4 @@
-#include "bring/optimized_broadcast_buffer.hpp"
+#include "bring/buffers/spmc/legacy/optimized_broadcast_buffer.hpp"
 #include "broadcast_benchmark.hpp"
 
 #include <cstring>

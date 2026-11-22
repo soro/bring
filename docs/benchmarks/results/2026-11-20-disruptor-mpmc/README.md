@@ -49,7 +49,7 @@ Each reader consumes half the events in each phase. Its private barrier lets
 it stop at its own quota while the peer continues. The exception that exits
 the worker loop occurs once per worker per nonempty phase. The timer includes
 the two worker exits at the end of the timed phase. The separate
-[small-ring regression](../../../../cpp/tests/test_disruptor_work_sharing.cpp)
+[small-ring regression](../../../../cpp/tests/queues/mpmc/test_disruptor_work_sharing.cpp)
 exercises an empty warmup, restart, and a worker finishing while its peer
 still has more than one full ring of events to consume.
 

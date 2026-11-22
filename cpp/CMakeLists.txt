@@ -4,7 +4,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   project(
     bring
     VERSION 0.1.0
-    DESCRIPTION "Header-only C++ queue primitives"
+    DESCRIPTION "Header-only C++ ring queues and byte buffers"
     LANGUAGES CXX)
 endif()
 
@@ -72,7 +72,7 @@ if(BRING_BUILD_TESTS)
   add_subdirectory(tests)
 endif()
 
-option(BRING_BUILD_BENCHMARKS "Build standalone queue probes" OFF)
+option(BRING_BUILD_BENCHMARKS "Build standalone queue and byte-buffer benchmarks" OFF)
 if(BRING_BUILD_BENCHMARKS)
   add_subdirectory(benchmarks)
 endif()

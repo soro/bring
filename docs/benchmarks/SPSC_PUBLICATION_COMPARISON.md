@@ -110,7 +110,7 @@ cmake --build --preset clang-mold-release --target spsc_compare spsc_compare_dia
 ./build/clang-mold-release/cpp/tests/test_spsc_queue
 
 # CPU numbers are examples: inspect topology/allowed affinity first.
-python3 cpp/benchmarks/run_spsc_comparison.py --suite work \
+python3 cpp/benchmarks/queues/spsc/run_spsc_comparison.py --suite work \
   --items 20000000 --repetitions 5 --writer-cpu 2 --reader-cpu 4 \
   --output /tmp/spsc-work
 
@@ -129,7 +129,7 @@ Do not run benchmarks concurrently with one another or with compilation.
 
 ## Instructions, cycles, and coherence attribution
 
-Compile `cpp/benchmarks/spsc_codegen.cpp` at `-O3 -DNDEBUG`, both GCC and Clang,
+Compile `cpp/benchmarks/queues/spsc/spsc_codegen.cpp` at `-O3 -DNDEBUG`, both GCC and Clang,
 with `-DBRING_SPSC_BLOCK_SIZE=4` (and 8,16,64) for assembly inspection. Use the
 same architecture flags across implementations. Count paths separately: ordinary
 write, publication boundary, reader cached hit, completed-cursor hit, exact

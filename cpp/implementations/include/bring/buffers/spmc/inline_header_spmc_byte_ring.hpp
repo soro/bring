@@ -1,0 +1,279 @@
+#pragma once
+
+#include "bring/detail/endpoint_access.hpp"
+
+#include <array>
+#include <atomic>
+#include <bit>
+#include <cassert>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <limits>
+#include <memory>
+#include <optional>
+#include <span>
+#include <type_traits>
+#include <utility>
+
+namespace bring
+{
+// Each header is empty, contains payload length + 1, or seals its segment.
+// Existing subscribers hold the same segment pins as the packed byte ring.
+template <std::size_t CapacityBytes, std::size_t SegmentCount> class InlineHeaderSpmcByteRing
+{
+    using Word = std::uint32_t;
+    using Access = detail::EndpointAccess;
+    static constexpr std::size_t line_size = 64;
+    static constexpr Word empty = 0;
+    static constexpr Word sealed = std::numeric_limits<Word>::max();
+    static constexpr std::size_t closed_bit = std::size_t{1} << (std::numeric_limits<std::size_t>::digits - 1);
+
+    static_assert(SegmentCount >= 2 && std::has_single_bit(SegmentCount));
+    static_assert(CapacityBytes % SegmentCount == 0);
+    static_assert(std::atomic_ref<Word>::is_always_lock_free && std::atomic<std::size_t>::is_always_lock_free);
+    static_assert(std::atomic_ref<Word>::required_alignment <= alignof(Word));
+
+  public:
+    static constexpr std::size_t capacity = CapacityBytes;
+    static constexpr std::size_t segment_size = CapacityBytes / SegmentCount;
+    static_assert(segment_size >= sizeof(Word) && segment_size < sealed);
+    static constexpr std::size_t max_record_size = segment_size - sizeof(Word);
+    InlineHeaderSpmcByteRing() = delete;
+
+  private:
+    static constexpr std::size_t words_for(std::size_t bytes) noexcept
+    {
+        return (bytes + sizeof(Word) - 1) / sizeof(Word);
+    }
+
+    struct alignas(line_size) FrameStorage
+    {
+        // A permanently live word may contain either a header or payload in a
+        // particular incarnation. Frames never share a word. The extra word
+        // holds the next empty/sealed header even when the last frame fits exactly.
+        std::array<Word, words_for(segment_size) + 1> words;
+
+        std::atomic_ref<Word> header(std::size_t index) noexcept { return std::atomic_ref<Word>(words[index]); }
+
+        std::span<std::byte> writable_payload(std::size_t index, std::size_t size) noexcept
+        {
+            return std::as_writable_bytes(std::span{words}).subspan((index + 1) * sizeof(Word), size);
+        }
+
+        std::span<const std::byte> payload(std::size_t index, std::size_t size) const noexcept
+        {
+            return std::as_bytes(std::span{words}).subspan((index + 1) * sizeof(Word), size);
+        }
+    };
+
+    struct alignas(line_size) SegmentPins
+    {
+        std::atomic<std::size_t> count{closed_bit};
+    };
+
+    struct State
+    {
+        std::array<SegmentPins, SegmentCount> pins;
+        alignas(line_size) std::atomic<std::size_t> registrations{0};
+        std::array<FrameStorage, SegmentCount> storage;
+
+        State() noexcept
+        {
+            storage[0].header(0).store(empty, std::memory_order_relaxed);
+            pins[0].count.store(0, std::memory_order_relaxed);
+        }
+    };
+
+    struct Position
+    {
+        std::size_t segment = 0;
+        std::size_t word = 0;
+    };
+
+    static constexpr std::size_t successor(std::size_t segment) noexcept
+    {
+        return (segment + 1) & (SegmentCount - 1);
+    }
+
+  public:
+    static constexpr std::size_t physical_segment_bytes = sizeof(FrameStorage);
+
+    class alignas(line_size) Writer
+    {
+        friend class InlineHeaderSpmcByteRing;
+        [[no_unique_address]] Access access_;
+        std::shared_ptr<State> state_;
+        Position pos_;
+
+        explicit Writer(std::shared_ptr<State> state) noexcept : state_(std::move(state)) {}
+
+        bool advance_segment() noexcept
+        {
+            const auto next = successor(pos_.segment);
+            if (state_->pins[next].count.load(std::memory_order_acquire) != closed_bit)
+                return false;
+
+            state_->pins[pos_.segment].count.fetch_or(closed_bit, std::memory_order_acq_rel);
+            state_->storage[next].header(0).store(empty, std::memory_order_relaxed);
+            state_->pins[next].count.store(0, std::memory_order_release);
+            // Both admission at the successor and following this seal publish
+            // its initialized first header. A predecessor pin protects the handoff.
+            state_->storage[pos_.segment].header(pos_.word).store(sealed, std::memory_order_release);
+            pos_ = {next, 0};
+            return true;
+        }
+
+      public:
+        Writer(Writer &&) noexcept = default;
+        Writer &operator=(Writer &&) noexcept = default;
+
+        template <typename F>
+            requires std::is_nothrow_invocable_v<F, std::span<std::byte>>
+        [[nodiscard]] bool try_write(std::size_t size, F &&fill) noexcept
+        {
+            assert(state_);
+            Access::Guard guard(access_);
+            if (size > max_record_size)
+                return false;
+            // Compare the header start with the last possible start. A
+            // partially occupied last word can place pos_ past the logical end.
+            if (pos_.word * sizeof(Word) > max_record_size - size && !advance_segment())
+                return false;
+
+            auto &frames = state_->storage[pos_.segment];
+            const auto next_word = pos_.word + 1 + words_for(size);
+            std::invoke(std::forward<F>(fill), frames.writable_payload(pos_.word, size));
+            // No reader can reach the next header until it has acquired this
+            // publication. Clear stale contents left by the previous incarnation.
+            frames.header(next_word).store(empty, std::memory_order_relaxed);
+            frames.header(pos_.word).store(static_cast<Word>(size + 1), std::memory_order_release);
+            pos_.word = next_word;
+            return true;
+        }
+    };
+
+    class Subscriptions;
+    class alignas(line_size) Reader
+    {
+        friend class Subscriptions;
+        [[no_unique_address]] Access access_;
+        std::shared_ptr<State> state_;
+        Position pos_;
+
+        Reader(const std::shared_ptr<State> &state, Position pos) noexcept : state_(state), pos_(pos) {}
+
+        void unpin() noexcept
+        {
+            if (state_)
+            {
+                state_->pins[pos_.segment].count.fetch_sub(1, std::memory_order_release);
+                state_->registrations.fetch_sub(1, std::memory_order_relaxed);
+            }
+        }
+
+      public:
+        Reader() = default;
+        Reader(Reader &&) noexcept = default;
+        Reader &operator=(Reader &&other) noexcept
+        {
+            if (this != &other)
+            {
+                access_ = std::move(other.access_);
+                unpin();
+                state_ = std::move(other.state_);
+                pos_ = other.pos_;
+            }
+            return *this;
+        }
+        ~Reader()
+        {
+            access_.assert_idle();
+            unpin();
+        }
+        void reset() noexcept
+        {
+            access_.assert_idle();
+            unpin();
+            state_.reset();
+        }
+
+        template <typename F>
+            requires std::is_nothrow_invocable_v<F, std::span<const std::byte>>
+        [[nodiscard]] bool try_consume(F &&consume) noexcept
+        {
+            assert(state_);
+            Access::Guard guard(access_);
+            auto value = state_->storage[pos_.segment].header(pos_.word).load(std::memory_order_acquire);
+            if (value == sealed) [[unlikely]]
+            {
+                const auto next = successor(pos_.segment);
+                state_->pins[next].count.fetch_add(1, std::memory_order_relaxed);
+                state_->pins[pos_.segment].count.fetch_sub(1, std::memory_order_release);
+                pos_ = {next, 0};
+                value = state_->storage[next].header(0).load(std::memory_order_acquire);
+            }
+            if (value == empty)
+                return false;
+            assert(value != sealed); // The writer writes a frame before it can seal the successor.
+            const auto length = value - 1;
+            assert(pos_.word * sizeof(Word) + sizeof(Word) + length <= segment_size);
+            std::invoke(std::forward<F>(consume), state_->storage[pos_.segment].payload(pos_.word, length));
+            pos_.word += 1 + words_for(length);
+            return true;
+        }
+    };
+
+    class Subscriptions
+    {
+        friend class InlineHeaderSpmcByteRing;
+        std::shared_ptr<State> state_;
+        explicit Subscriptions(std::shared_ptr<State> state) noexcept : state_(std::move(state)) {}
+
+      public:
+        [[nodiscard]] std::optional<Reader> try_subscribe() const noexcept
+        {
+            assert(state_);
+            auto &state = *state_;
+            auto registered = state.registrations.load(std::memory_order_relaxed);
+            if (registered == closed_bit - 1 ||
+                !state.registrations.compare_exchange_strong(registered, registered + 1, std::memory_order_relaxed))
+                return std::nullopt;
+
+            for (std::size_t segment = 0; segment < SegmentCount; ++segment)
+            {
+                auto &count = state.pins[segment].count;
+                auto pins = count.load(std::memory_order_relaxed);
+                if ((pins & closed_bit) || !count.compare_exchange_strong(pins, pins + 1,
+                        std::memory_order_acquire, std::memory_order_relaxed))
+                    continue;
+
+                // The acquired pin fixes this incarnation. Only follow a header
+                // after acquiring its predecessor, including during writer fill.
+                std::size_t word = 0;
+                for (;;)
+                {
+                    const auto value = state.storage[segment].header(word).load(std::memory_order_acquire);
+                    if (value == empty || value == sealed)
+                        return Reader{state_, {segment, word}};
+                    word += 1 + words_for(value - 1);
+                }
+            }
+            state.registrations.fetch_sub(1, std::memory_order_relaxed);
+            return std::nullopt;
+        }
+    };
+
+    struct Endpoints
+    {
+        Writer writer;
+        Subscriptions subscriptions;
+    };
+
+    [[nodiscard]] static Endpoints create()
+    {
+        auto state = std::make_shared_for_overwrite<State>();
+        return {Writer{state}, Subscriptions{std::move(state)}};
+    }
+};
+} // namespace bring

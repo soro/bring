@@ -1,6 +1,6 @@
 # Publication strategies for byte broadcast
 
-The comparison measures three changes to Bring's SPMC byte ring. **Sealed** puts the segment seal in a publication bank. **Folded** chooses a bank using the next frame's starting byte offset. **Inline** uses the aligned frame header to publish its payload. The controls are the current eight-record bank (**Record**), size-weighted record banking (**Adaptive**, `adapt128`), and Firedancer's native AVX Tango publisher with reliable reader credits. Every implementation makes each completed record individually visible. [Ring design](../../../spmc_byte_ring.md)
+The comparison measures three changes to Bring's SPMC byte ring. **Sealed** puts the segment seal in a publication bank. **Folded** chooses a bank using the next frame's starting byte offset. **Inline** uses the aligned frame header to publish its payload. The controls are the current eight-record bank (**Record**), size-weighted record banking (**Adaptive**, `adapt128`), and Firedancer's native AVX Tango publisher with reliable reader credits. Every implementation makes each completed record individually visible. [Ring design](../../../buffers/spmc/README.md)
 
 **Inline is the strongest candidate for tiny records and for four light readers. Folded is the strongest new option when frames must stay packed.** For 508-byte records with one or two readers, Folded beat Inline on both placements and in both padding modes. Adaptive had the highest four-reader median on the mixed trace with writer+1 padding. Application work and subscriber count both matter when choosing a default.
 
@@ -8,7 +8,7 @@ The comparison measures three changes to Bring's SPMC byte ring. **Sealed** puts
 2. Using the frame offset to select a bank removed the ordinal update from both endpoints and the header scan from registration. At a 512-byte encoded pitch, the selector visits a new bank every two frames. The original control updates the same bank for eight frames. Folded sustained about twice the four-reader throughput even though its successful writer retired three more instructions on the modal path.
 3. Publishing in the frame header lets a reader discover availability and length from one word. Readers acquire every frame individually, including when they have fallen behind. The banked alternatives can acquire one end and drain several records from it. These differences offer a mechanism for the workload-dependent rankings. The measurements do not directly count cache-line ownership transfers.
 
-The 42 broadcast byte-ring tests passed ten times under ThreadSanitizer and ten times under ASan/UBSan with leak checking. They cover late subscription, stalled borrows, exact-fit rollover, folded-bank aliases and stale inline headers. All nine release CTest targets passed. [Regression tests](../../../../cpp/tests/test_spmc_byte_ring.cpp)
+The 42 broadcast byte-ring tests passed ten times under ThreadSanitizer and ten times under ASan/UBSan with leak checking. They cover late subscription, stalled borrows, exact-fit rollover, folded-bank aliases and stale inline headers. All nine release CTest targets passed. [Regression tests](../../../../cpp/tests/buffers/spmc/test_spmc_byte_ring.cpp)
 
 ## Four-reader throughput
 
@@ -81,6 +81,8 @@ Without arena prefaulting, the 508-byte singleton last-reader p95 for Inline was
 Each idle reader checks every length and sequence number. The raw records include first-reader and last-reader percentiles for one and four readers, across 256 processes and 262,144 measured bursts. [Raw latency trials](final-idle.jsonl.gz)
 
 ## Reproduce
+
+Commit `4cd424c` preserves the source layout used by these commands. [Worktree instructions](../../../../README.md#reproducing-earlier-experiments)
 
 One Ryzen 7 6800H ran with the powersave governor. Placement A pins writer/reader threads to `2,4,6,8,10`. B uses `0,10,12,14,2`. Each CPU belongs to a distinct physical core within its placement. Smaller fan-outs use the corresponding prefix. The 1 MiB logical arena is split into four segments for Bring. Tango uses a 1 MiB payload arena plus descriptors, with depths 4,096 / 1,024 / 128 for tiny / 508-byte / mixed workloads. This gives the queues different backlog capacities. Inline aligns each header to four bytes, costing zero to three padding bytes per frame. Its extra sentinel word increases the cache-line-aligned storage stride by 64 bytes per segment in this geometry. [Tango source revision, build flags and memory geometry](../2026-11-21-spmc-byte-tango/README.md)
 

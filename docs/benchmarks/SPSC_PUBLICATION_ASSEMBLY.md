@@ -48,7 +48,7 @@ record what happened here; this is not a universal claim about memcpy.
 
 ## API experiments
 
-Each case in `cpp/benchmarks/spsc_payload_codegen.cpp` is compiled as a separate
+Each case in `cpp/benchmarks/queues/spsc/spsc_payload_codegen.cpp` is compiled as a separate
 translation unit. Early identical-function folding otherwise obscured some
 comparisons when equivalent const/mutable variants shared one translation unit.
 The probe includes the outer item loop and full-queue retries.
@@ -107,7 +107,7 @@ Reproduce one assembly case:
 ```sh
 g++ -std=c++23 -O3 -DNDEBUG -DBRING_PAYLOAD_CASE=4 \
   -Icpp/implementations/include -S -masm=intel -fdump-tree-sra-details \
-  cpp/benchmarks/spsc_payload_codegen.cpp -o /tmp/payload-case4.s
+  cpp/benchmarks/queues/spsc/spsc_payload_codegen.cpp -o /tmp/payload-case4.s
 ```
 
 Repeat cases 0..5 and substitute `clang++` (omitting the GCC dump option).

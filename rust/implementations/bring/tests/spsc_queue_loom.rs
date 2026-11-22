@@ -1,6 +1,6 @@
 #![cfg(feature = "loom")]
 
-use bring::spsc_queue::SpscQueue;
+use bring::queues::spsc::two_tier::SpscQueue;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Payload {

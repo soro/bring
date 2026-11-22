@@ -98,7 +98,7 @@ credit refills and differing publication refreshes can take other paths.
 Threaded trials also pay for failed polls in proportion to how closely the
 reader follows the writer. Matching those retries would incorporate the
 contention we want to observe into the prescribed reader work.
-[Native calibration and observations](../../../../cpp/benchmarks/calibrations/spmc_byte_compare.json) ·
+[Native calibration and observations](native-calibration.json) ·
 [Experimental calibration and observations](experimental-calibration.json)
 
 This sensitivity extends to the shape of the reader's work. The historical
@@ -236,6 +236,8 @@ uses the timed phase through the last delivery as above. Every event ran for
 100% of its enabled time. [Raw writer counters and throughput](508-writer-counters.jsonl.gz)
 
 ## Reproduce
+
+Commit `4cd424c` preserves the source layout used by these commands. [Worktree instructions](../../../../README.md#reproducing-earlier-experiments)
 
 Build the optional Tango benchmark using the [native build instructions](../2026-11-21-spmc-byte-tango/README.md#reproduce).
 From the repository root, select the executable built with those flags and

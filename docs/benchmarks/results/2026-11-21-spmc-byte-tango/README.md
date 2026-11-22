@@ -29,7 +29,7 @@ checked every record's sequence, length and remaining payload bytes on every
 reader. The mixed trace repeats 16 sizes from 8 to 4,092 bytes with a mean
 payload of 393.875 bytes. These workloads cover header-oriented consumption.
 Processing every payload byte in an application would change the balance.
-[Shared client code](../../../../cpp/benchmarks/byte_workload.hpp)
+[Shared client code](../../../../cpp/benchmarks/buffers/byte_workload.hpp)
 
 The test pinned one endpoint per physical core on a Ryzen 7 6800-series
 machine with a shared 16 MiB L3 and the `powersave` governor. The writer ran
@@ -169,6 +169,8 @@ Values are medians in millions of publications per second.
 [Scalar Tango trials](scalar.jsonl) · [Larger mixed-trace window](deep-mixed.jsonl)
 
 ## Reproduce
+
+Commit `4cd424c` preserves the source layout used by these commands. [Worktree instructions](../../../../README.md#reproducing-earlier-experiments)
 
 The optional comparison builds the unmodified native Tango sources from
 Firedancer v26.10.8. The AVX experiment here uses the same target as the

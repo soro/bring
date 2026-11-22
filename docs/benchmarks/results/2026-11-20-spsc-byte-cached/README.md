@@ -99,6 +99,8 @@ transfers. [Writer counter runs](writer-counters-2-4.jsonl)
 
 ## Method and reproduction
 
+Commit `4cd424c` preserves the source layout used by these commands. [Worktree instructions](../../../../README.md#reproducing-earlier-experiments)
+
 All six queues ran in one Clang 22.1.8 release binary with ThinLTO on an
 x86-64 AMD Ryzen 7 6800-series host with shared 16 MiB L3 and the powersave
 governor. The two record-banked layouts each used a 1 MiB byte arena, four

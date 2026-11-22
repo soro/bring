@@ -155,3 +155,12 @@ See the [rotating queue header](../../../cpp/include/bring/queues/mpmc/rotating_
 for endpoints and rotation, the [shared storage header](../../../cpp/include/bring/queues/mpmc/detail/masked_mpmc_storage.hpp)
 for claims and masks, and the [queue tests](../../../cpp/tests/queues/mpmc/test_masked_mpmc_queue.cpp)
 for the held-callback and dormant-endpoint examples.
+
+## Rust
+
+`bring::queues::mpmc::RotatingMaskedMpmcQueue::<T, CAPACITY, WRITERS, READERS>::create()`
+returns fixed arrays of writer and reader handles. Each worker takes ownership
+of its handle. A failed `try_push` returns the offered value in the error so
+the worker can retry. The successful claim-to-completion interval runs no user
+code. This module requires 64-bit atomic operations.
+[Rust implementation](../../../rust/src/queues/mpmc.rs)

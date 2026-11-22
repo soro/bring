@@ -1,7 +1,8 @@
 # bring
 
-C++23 ring queues transfer fixed-size objects. Byte buffers transfer variable-length
-records and let callers fill or borrow the payload in place.
+Bring provides bounded queues and byte buffers in C++23 and Rust. Queues transfer
+fixed-size values. Byte buffers transfer variable-length records and let callers
+fill or borrow the payload in place.
 
 | Use case | Fixed-size queues | Variable-length byte buffers |
 | --- | --- | --- |
@@ -19,10 +20,9 @@ successful instruction count plus one. [Benchmark results](https://github.com/so
 
 ## Layout
 
-C++ implementations live under `cpp/include/bring/`. The
-`queues/` and `buffers/` directories group headers by `spsc/`, `spmc/` or
-`mpmc/` as applicable. Tests and design guides use the same categories under `cpp/tests/` and `docs/`. The Rust SPSC
-queue variants live in `rust/src/queues/spsc/`.
+The C++ headers in [cpp/include/bring](cpp/include/bring/) and the Rust modules in
+[rust/src](rust/src/) follow the use cases in the table. Each language has its own
+correctness tests. The [design guides](docs/) describe the shared protocols.
 
 ## C++
 
@@ -75,12 +75,33 @@ describe the reuse problems that prompted the current segment-pin protocol.
 
 ## Rust
 
+```rust
+use bring::queues::spsc::SpscQueue;
+
+let (mut writer, mut reader) = SpscQueue::<u64, 1024>::create();
+assert_eq!(writer.try_push(42), Ok(()));
+assert_eq!(reader.try_pop(), Some(42));
+```
+
+The typed queues accept `Copy` values. A broadcast queue also requires
+`Send + Sync` because several readers can borrow the same value. Move an
+endpoint to its worker. For zero-copy reads, `try_consume` lends the record
+for the duration of a callback. Byte writers can fill an initialized slice
+with `try_write_with`. The MPMC module requires target support for 64-bit atomics.
+
+When migrating from the prototype Rust crate, choose
+`bring::queues::spsc::TwoTierSpscQueue` to keep exact and coarse writer
+cursors. The current `SpscQueue` alias selects banked publication. The
+three prototype implementations and their guard APIs are available at
+commit `2965b50`.
+
 ```sh
 cargo test --workspace
 cargo test -p bring --features loom
 ```
 
-The Rust library builds from `rust/Cargo.toml`. Both languages can be built and tested independently.
+The optional `loom` feature instruments the typed SPSC and SPMC queues for
+bounded concurrency tests. Use the default features for ordinary applications.
 
 ## Buck2
 

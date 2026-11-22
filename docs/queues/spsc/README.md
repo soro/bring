@@ -217,3 +217,12 @@ and over-aligned payloads. Layout tests verify the absence of inter-block paddin
 also exercise overlap assertions. Threaded variants transfer across many ring and
 counter wraps. These tests and sanitizer checks exercise the implementation;
 formal verification remains separate work.
+
+## Rust
+
+The Rust module `bring::queues::spsc` exposes the same two publication schemes.
+`SpscQueue<T, N>` selects the banked scheme. Use `try_push` and `try_pop` for
+single values, or `try_consume` to borrow a value in place. A failed push
+returns its input. The banked Rust type reserves eight cache lines even for
+small geometries where fewer banks are active. The two-tier type reserves two.
+[Rust implementation](../../../rust/src/queues/spsc.rs)

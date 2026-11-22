@@ -126,3 +126,12 @@ broadcast byte ring remains available for future work under
 [`buffers/spmc/legacy`](../../../cpp/include/bring/buffers/spmc/legacy/optimized_broadcast_buffer.hpp).
 Its [reuse and registration notes](../../queues/spmc/README.md#what-was-unsafe-in-the-earlier-experiments)
 explain why the retained buffers use the pin protocol above.
+
+## Rust
+
+`bring::buffers::spmc` exports `SizeWeightedSpmcByteRing` and
+`InlineHeaderSpmcByteRing`. Both return a writer and a clonable subscription
+handle from `create()`. Each reader can borrow the same record in place with
+`try_consume`. The callback lifetime and segment pin keep its bytes valid until
+the callback returns. The writer accepts a byte slice or a fill callback.
+[Rust implementation](../../../rust/src/buffers/spmc/mod.rs)

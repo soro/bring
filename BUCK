@@ -15,7 +15,7 @@ alias(
     visibility = ["PUBLIC"],
 )
 
-alias(
+test_suite(
     name = "rust-tests",
-    actual = "//rust:spsc_queue_test",
+    tests = ["//rust:integration_tests"],
 )

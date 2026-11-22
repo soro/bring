@@ -254,3 +254,12 @@ ASan/UBSan, and seven concurrency/safety tests under TSan. LeakSanitizer is disa
 for the ASan run in this environment. The TSan cases include reader churn and
 multi-reader payload verification across eight-bit rollover. The GCC build uses
 `-Wall -Wextra -Wpedantic`; sanitizer builds use `-O1 -g -DNDEBUG`.
+
+## Rust
+
+`bring::queues::spmc::SpmcQueue::<T, N>::create()` returns the sole writer
+and a clonable subscription handle. Call `try_subscribe` before publishing to
+receive the next item. A subscription attempt that races a transition can
+return `None`. Each reader has its own pin and can copy a value with `try_pop`
+or borrow it with `try_consume`. Dropping the reader releases its pin.
+[Rust implementation](../../../rust/src/queues/spmc.rs)

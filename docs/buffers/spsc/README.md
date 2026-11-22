@@ -105,3 +105,13 @@ frame format, bank sequence, release stores, and segment reuse protocol.
 The [segment-base comparison](https://github.com/soro/bring/blob/2965b5064063703e2e312ee8b3b671676fc28750/docs/benchmarks/results/2026-11-20-spsc-byte-cached/README.md)
 measures the two versions together with the single-bank and byte-indexed
 controls, Aeron C, and Quill.
+
+## Rust
+
+`bring::buffers::spsc` provides both address policies with the same framing.
+Use `try_write(&[u8])` to copy a record or `try_write_with(len, |out| …)` to fill
+it in place. The arena is initialized on creation, and reused bytes can contain
+earlier payloads. Fill the complete slice. `try_consume` lends the reader a
+slice until its callback returns. If a callback panics, the producer leaves the
+new record unpublished or the reader leaves the current record available.
+[Rust implementation](../../../rust/src/buffers/spsc.rs)

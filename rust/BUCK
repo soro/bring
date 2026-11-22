@@ -7,12 +7,26 @@ rust_library(
     visibility = ["PUBLIC"],
 )
 
-rust_test(
-    name = "spsc_queue_test",
-    crate = "spsc_queue_test",
-    crate_root = "tests/typed_spsc.rs",
-    edition = "2024",
-    srcs = ["tests/typed_spsc.rs"],
-    deps = [":bring"],
+# Cargo runs these files as separate integration crates. The Loom suites
+# use Cargo's optional dependency and are exercised with --features loom.
+integration_tests = {
+    src[len("tests/"):-len(".rs")]: src
+    for src in glob(["tests/*.rs"], exclude = ["tests/*_loom.rs"])
+}
+
+[
+    rust_test(
+        name = name,
+        crate_root = src,
+        edition = "2024",
+        srcs = [src],
+        deps = [":bring"],
+    )
+    for name, src in integration_tests.items()
+]
+
+test_suite(
+    name = "integration_tests",
+    tests = [":" + name for name in integration_tests],
     visibility = ["PUBLIC"],
 )

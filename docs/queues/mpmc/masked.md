@@ -150,3 +150,12 @@ ticket. Run `python3 cpp/tests/models/masked_mpmc_rollover.py` to reproduce.
 The [C++ tests](../../../cpp/tests/queues/mpmc/test_masked_mpmc_queue.cpp) exercise the real
 atomics, delayed constructors and readers, handoff, maintenance and delivery.
 The model abstracts the C++ weak-memory orders.
+
+## Rust
+
+The Rust `MaskedMpmcQueue` reports ticket exhaustion through
+`TryPushError::Exhausted(value)` and `TryPopError::Exhausted`. Drain the queue
+and bring its endpoints back together to call `try_reset_quiescent(&mut self)`.
+It verifies that the bundle holds all the endpoints of the same queue and
+that the queue is empty before it clears completion masks and cached ranges.
+[Rust implementation](../../../rust/src/queues/mpmc.rs)

@@ -5,6 +5,8 @@
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 pub mod queues {
+    #[cfg(target_has_atomic = "64")]
+    pub mod mpmc;
     pub mod spmc;
     pub mod spsc;
 }

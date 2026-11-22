@@ -10,9 +10,9 @@ rust_library(
 rust_test(
     name = "spsc_queue_test",
     crate = "spsc_queue_test",
-    crate_root = "tests/spsc_queue.rs",
+    crate_root = "tests/typed_spsc.rs",
     edition = "2024",
-    srcs = ["tests/spsc_queue.rs"],
+    srcs = ["tests/typed_spsc.rs"],
     deps = [":bring"],
     visibility = ["PUBLIC"],
 )

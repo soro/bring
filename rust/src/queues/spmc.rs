@@ -1,0 +1,417 @@
+//! Lossless, single-writer broadcast of fixed-size values to independent readers.
+//! A subscriber starts at a live tail. Slow or idle readers can stop segment reuse.
+//! Publishing every item to an exact cursor and completed blocks to a second cursor
+//! lets a reader consume a previously acquired prefix without polling after every item.
+
+#[cfg(feature = "loom")]
+use loom::sync::{Arc, atomic::AtomicUsize};
+use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
+#[cfg(not(feature = "loom"))]
+use std::sync::{Arc, atomic::AtomicUsize};
+use std::{cell::UnsafeCell, marker::PhantomData, mem::MaybeUninit, ptr, slice};
+
+const CLOSED: usize = 1 << (usize::BITS - 1);
+
+#[repr(align(64))]
+struct CacheLine<T>(T);
+
+struct Segment {
+    pins: AtomicUsize,
+    // Updated only while closed and empty. Read only after acquiring a pin.
+    begin: AtomicUsize,
+}
+
+struct State<T, const N: usize> {
+    tail: CacheLine<AtomicUsize>,
+    block_end: CacheLine<AtomicUsize>,
+    registrations: CacheLine<AtomicUsize>,
+    segments: Box<[CacheLine<Segment>]>,
+    payload: Box<CacheLine<UnsafeCell<[MaybeUninit<T>; N]>>>,
+    #[cfg(feature = "loom")]
+    access: Box<[loom::cell::UnsafeCell<()>]>,
+}
+
+// SAFETY: A single writer owns every unpublished slot. Publication release/acquire
+// exposes only initialized slots. Readers pin their segment through the callback,
+// then release the pin before the writer can acquire that incarnation for reuse.
+// T is shareable between readers and can be transferred from the writer's thread.
+unsafe impl<T: Send + Sync, const N: usize> Sync for State<T, N> {}
+
+impl<T, const N: usize> State<T, N> {
+    fn segment(&self, i: usize) -> &Segment {
+        &self.segments[i].0
+    }
+
+    fn transfer_pin(&self, from: usize, to: usize) {
+        // An acquired publication and the predecessor pin protect the destination.
+        // Increment before releasing the old pin so the writer cannot lap us.
+        self.segment(to).pins.fetch_add(1, Relaxed);
+        self.segment(from).pins.fetch_sub(1, Release);
+    }
+
+    // The caller controls the initialized range, its pin and synchronization.
+    fn slot(&self, pos: usize) -> *mut T {
+        self.payload.0.get().cast::<T>().wrapping_add(pos & (N - 1))
+    }
+
+    fn published_after(&self, pos: usize) -> Option<usize> {
+        let block = self.block_end.0.load(Acquire);
+        if (1..=N).contains(&block.wrapping_sub(pos)) {
+            return Some(block);
+        }
+        let tail = self.tail.0.load(Acquire);
+        (1..=N).contains(&tail.wrapping_sub(pos)).then_some(tail)
+    }
+
+    #[cfg(feature = "loom")]
+    fn read_access(&self, pos: usize, count: usize) -> Vec<loom::cell::ConstPtr<()>> {
+        let index = pos & (N - 1);
+        self.access[index..index + count]
+            .iter()
+            .map(|c| c.get())
+            .collect()
+    }
+
+    #[cfg(feature = "loom")]
+    fn write_access(&self, pos: usize, count: usize) -> Vec<loom::cell::MutPtr<()>> {
+        let index = pos & (N - 1);
+        self.access[index..index + count]
+            .iter()
+            .map(|c| c.get_mut())
+            .collect()
+    }
+}
+
+/// Queue factory. N is a power-of-two capacity. S and B optionally set the number
+/// of reclamation segments and publication block size (both powers of two).
+/// Zero selects up to four segments and up to eight items per block.
+pub struct SpmcQueue<T, const N: usize, const S: usize = 0, const B: usize = 0>(PhantomData<T>);
+
+/// Producer endpoint. Move it to another thread to transfer exclusive ownership.
+#[repr(align(64))]
+pub struct Writer<T, const N: usize, const S: usize = 0, const B: usize = 0> {
+    state: Arc<State<T, N>>,
+    pos: usize,
+    segment_end: usize,
+}
+
+/// Cloneable handle for joining a running broadcast. It holds no reader pin.
+pub struct Subscriptions<T, const N: usize, const S: usize = 0, const B: usize = 0> {
+    state: Arc<State<T, N>>,
+}
+
+/// Subscriber endpoint. Dropping it immediately releases its pin.
+#[repr(align(64))]
+pub struct Reader<T, const N: usize, const S: usize = 0, const B: usize = 0> {
+    state: Arc<State<T, N>>,
+    pos: usize,
+    published: usize,
+    limit: usize,
+    segment_end: usize,
+}
+
+impl<T, const N: usize, const S: usize, const B: usize> SpmcQueue<T, N, S, B> {
+    const SEGMENTS: usize = if S != 0 {
+        S
+    } else if N < 4 {
+        N
+    } else {
+        4
+    };
+    const SEGMENT_SIZE: usize = N / Self::SEGMENTS;
+    const BLOCK: usize = if B != 0 {
+        B
+    } else if Self::SEGMENT_SIZE < 8 {
+        Self::SEGMENT_SIZE
+    } else {
+        8
+    };
+    const VALID: () = {
+        assert!(N >= 2 && N.is_power_of_two() && N <= usize::MAX / 2);
+        assert!(Self::SEGMENTS >= 2 && Self::SEGMENTS <= N && Self::SEGMENTS.is_power_of_two());
+        assert!(Self::BLOCK.is_power_of_two() && Self::BLOCK <= Self::SEGMENT_SIZE);
+    };
+
+    fn segment_index(pos: usize) -> usize {
+        (pos / Self::SEGMENT_SIZE) & (Self::SEGMENTS - 1)
+    }
+}
+
+impl<T: Copy + Send + Sync, const N: usize, const S: usize, const B: usize> SpmcQueue<T, N, S, B> {
+    pub fn create() -> (Writer<T, N, S, B>, Subscriptions<T, N, S, B>) {
+        Self::create_at(0)
+    }
+
+    fn create_at(start: usize) -> (Writer<T, N, S, B>, Subscriptions<T, N, S, B>) {
+        let () = Self::VALID;
+        debug_assert_eq!(start & (N - 1), 0);
+        let segments = (0..Self::SEGMENTS)
+            .map(|i| {
+                CacheLine(Segment {
+                    pins: AtomicUsize::new(if i == 0 { 0 } else { CLOSED }),
+                    begin: AtomicUsize::new(start),
+                })
+            })
+            .collect();
+        // SAFETY: the allocation contains only an aligned UnsafeCell of
+        // MaybeUninit<T> elements. Every bit pattern, including uninitialized
+        // bytes, is valid for that storage. No T is read before publication.
+        let payload = unsafe { Box::new_uninit().assume_init() };
+        let state = Arc::new(State {
+            tail: CacheLine(AtomicUsize::new(start)),
+            block_end: CacheLine(AtomicUsize::new(start)),
+            registrations: CacheLine(AtomicUsize::new(0)),
+            segments,
+            payload,
+            #[cfg(feature = "loom")]
+            access: (0..N).map(|_| loom::cell::UnsafeCell::new(())).collect(),
+        });
+        let writer = Writer {
+            state: state.clone(),
+            pos: start,
+            segment_end: start.wrapping_add(Self::SEGMENT_SIZE),
+        };
+        (writer, Subscriptions { state })
+    }
+}
+
+impl<T: Copy + Send + Sync, const N: usize, const S: usize, const B: usize> Writer<T, N, S, B> {
+    fn prepare_write(&mut self) -> bool {
+        if self.pos != self.segment_end {
+            return true;
+        }
+        let next = SpmcQueue::<T, N, S, B>::segment_index(self.pos);
+        let dest = self.state.segment(next);
+        if dest.pins.load(Acquire) != CLOSED {
+            return false;
+        }
+        let prev = next.wrapping_sub(1) & (SpmcQueue::<T, N, S, B>::SEGMENTS - 1);
+        self.state.segment(prev).pins.fetch_or(CLOSED, AcqRel);
+        dest.begin.store(self.pos, Relaxed);
+        dest.pins.store(0, Release);
+        self.segment_end = self
+            .segment_end
+            .wrapping_add(SpmcQueue::<T, N, S, B>::SEGMENT_SIZE);
+        true
+    }
+
+    fn publish(&mut self, count: usize) {
+        self.pos = self.pos.wrapping_add(count);
+        self.state.tail.0.store(self.pos, Release);
+        let mask = SpmcQueue::<T, N, S, B>::BLOCK - 1;
+        if (self.pos & mask) < count {
+            self.state.block_end.0.store(self.pos & !mask, Release);
+        }
+    }
+
+    /// Publish one item. A blocked writer gets the offered value back.
+    pub fn try_push(&mut self, value: T) -> Result<(), T> {
+        if !self.prepare_write() {
+            return Err(value);
+        }
+        {
+            #[cfg(feature = "loom")]
+            let _access = self.state.write_access(self.pos, 1);
+            // SAFETY: this writer alone may access the next unpublished slot.
+            unsafe {
+                self.state.slot(self.pos).write(value);
+            }
+        }
+        self.publish(1);
+        Ok(())
+    }
+
+    /// Publish a contiguous prefix of the input, stopping at the segment boundary.
+    pub fn write_batch(&mut self, values: &[T]) -> usize {
+        if values.is_empty() || !self.prepare_write() {
+            return 0;
+        }
+        let count = values.len().min(self.segment_end.wrapping_sub(self.pos));
+        {
+            #[cfg(feature = "loom")]
+            let _access = self.state.write_access(self.pos, count);
+            // SAFETY: the writable prefix is contiguous and disjoint from any
+            // borrowed (published) source. The source contains at least count items.
+            unsafe {
+                ptr::copy_nonoverlapping(values.as_ptr(), self.state.slot(self.pos), count);
+            }
+        }
+        self.publish(count);
+        count
+    }
+}
+
+impl<T, const N: usize, const S: usize, const B: usize> Clone for Subscriptions<T, N, S, B> {
+    fn clone(&self) -> Self {
+        Self {
+            state: self.state.clone(),
+        }
+    }
+}
+
+impl<T: Copy + Send + Sync, const N: usize, const S: usize, const B: usize>
+    Subscriptions<T, N, S, B>
+{
+    /// Join at a committed tail observed during registration. A race with other
+    /// registrations or a segment transition can require a caller-controlled retry.
+    pub fn try_subscribe(&self) -> Option<Reader<T, N, S, B>> {
+        let state = &self.state;
+        let registered = state.registrations.0.load(Relaxed);
+        if registered == CLOSED - 1
+            || state
+                .registrations
+                .0
+                .compare_exchange(registered, registered + 1, Relaxed, Relaxed)
+                .is_err()
+        {
+            return None;
+        }
+        for (index, segment) in state.segments.iter().enumerate() {
+            let pins = &segment.0.pins;
+            let count = pins.load(Relaxed);
+            if count & CLOSED != 0
+                || pins
+                    .compare_exchange(count, count + 1, Acquire, Relaxed)
+                    .is_err()
+            {
+                continue;
+            }
+            // The CAS can succeed in a later incarnation after a lap. Sample
+            // both begin and tail after acquiring the pin.
+            let begin = segment.0.begin.load(Relaxed);
+            let pos = state.tail.0.load(Acquire);
+            debug_assert!(pos.wrapping_sub(begin) <= N);
+            let size = SpmcQueue::<T, N, S, B>::SEGMENT_SIZE;
+            let segment_end = if pos == begin {
+                // The producer opened this segment; its first write may still be in flight.
+                begin.wrapping_add(size)
+            } else {
+                // Pin the segment of the last *published* item, even at an exact boundary.
+                let last = pos.wrapping_sub(1);
+                let target = SpmcQueue::<T, N, S, B>::segment_index(last);
+                if target != index {
+                    state.transfer_pin(index, target);
+                }
+                (last | (size - 1)).wrapping_add(1)
+            };
+            return Some(Reader {
+                state: state.clone(),
+                pos,
+                published: pos,
+                limit: pos,
+                segment_end,
+            });
+        }
+        state.registrations.0.fetch_sub(1, Relaxed);
+        None
+    }
+}
+
+impl<T: Copy + Send + Sync, const N: usize, const S: usize, const B: usize> Reader<T, N, S, B> {
+    fn prepare_read(&mut self) -> bool {
+        if self.pos != self.limit {
+            return true;
+        }
+        if self.pos == self.published {
+            let Some(end) = self.state.published_after(self.pos) else {
+                return false;
+            };
+            self.published = end;
+        }
+        let size = SpmcQueue::<T, N, S, B>::SEGMENT_SIZE;
+        if self.pos == self.segment_end {
+            self.state.transfer_pin(
+                SpmcQueue::<T, N, S, B>::segment_index(self.pos.wrapping_sub(1)),
+                SpmcQueue::<T, N, S, B>::segment_index(self.pos),
+            );
+            self.segment_end = self.segment_end.wrapping_add(size);
+        }
+        let count = self
+            .published
+            .wrapping_sub(self.pos)
+            .min(self.segment_end.wrapping_sub(self.pos));
+        self.limit = self.pos.wrapping_add(count);
+        true
+    }
+
+    /// Borrow one record for the duration of the callback. If it unwinds, the
+    /// position stays at that record and its segment remains pinned.
+    pub fn try_consume(&mut self, consume: impl FnOnce(&T)) -> bool {
+        if !self.prepare_read() {
+            return false;
+        }
+        {
+            #[cfg(feature = "loom")]
+            let _access = self.state.read_access(self.pos, 1);
+            // SAFETY: publication was acquired and this endpoint holds the
+            // segment pin through the callback. All overlapping readers use &T.
+            consume(unsafe { &*self.state.slot(self.pos) });
+        }
+        self.pos = self.pos.wrapping_add(1);
+        true
+    }
+
+    pub fn try_pop(&mut self) -> Option<T> {
+        let mut value = None;
+        self.try_consume(|item| value = Some(*item));
+        value
+    }
+
+    /// Borrow at most one contiguous segment prefix through the callback.
+    pub fn consume_batch(&mut self, requested: usize, consume: impl FnOnce(&[T])) -> usize {
+        if requested == 0 || !self.prepare_read() {
+            return 0;
+        }
+        let count = requested.min(self.limit.wrapping_sub(self.pos));
+        {
+            #[cfg(feature = "loom")]
+            let _access = self.state.read_access(self.pos, count);
+            // SAFETY: the pin protects every initialized element in this prefix.
+            // The segment limit prevents wrapping past the allocation.
+            consume(unsafe { slice::from_raw_parts(self.state.slot(self.pos), count) });
+        }
+        self.pos = self.pos.wrapping_add(count);
+        count
+    }
+}
+
+impl<T, const N: usize, const S: usize, const B: usize> Drop for Reader<T, N, S, B> {
+    fn drop(&mut self) {
+        let index = SpmcQueue::<T, N, S, B>::segment_index(self.segment_end.wrapping_sub(1));
+        self.state.segment(index).pins.fetch_sub(1, Release);
+        self.state.registrations.0.fetch_sub(1, Relaxed);
+    }
+}
+
+#[cfg(all(test, not(feature = "loom")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn published_and_pinned_positions_cross_usize_wrap() {
+        let (mut writer, joins) = SpmcQueue::<usize, 8, 2, 2>::create_at(usize::MAX - 7);
+        let mut steady = joins.try_subscribe().unwrap();
+        for pos in 0..32 {
+            let mut late = joins.try_subscribe().unwrap();
+            assert_eq!(late.try_pop(), None);
+            writer.try_push(pos).unwrap();
+            assert_eq!(steady.try_pop(), Some(pos));
+            assert_eq!(late.try_pop(), Some(pos));
+        }
+    }
+
+    #[test]
+    fn joining_after_open_but_before_first_publication() {
+        let (mut writer, joins) = SpmcQueue::<usize, 4, 2>::create();
+        assert_eq!(writer.write_batch(&[0, 1]), 2);
+        assert!(writer.prepare_write());
+        let mut late = joins.try_subscribe().unwrap();
+        assert_eq!(late.try_pop(), None);
+        writer.try_push(2).unwrap();
+        writer.try_push(3).unwrap();
+        writer.try_push(4).unwrap();
+        assert_eq!(late.try_pop(), Some(2));
+        assert_eq!(late.try_pop(), Some(3));
+        assert_eq!(late.try_pop(), Some(4));
+    }
+}

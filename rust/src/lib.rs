@@ -5,9 +5,11 @@
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 pub mod queues {
+    pub mod spmc;
     pub mod spsc;
 }
 
 pub mod buffers {
+    pub mod spmc;
     pub mod spsc;
 }

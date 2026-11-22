@@ -12,8 +12,10 @@ cpp/
     banked_spsc_queue.hpp       # up to eight publication banks
     two_tier_spsc_queue.hpp     # exact and completed-block publication cursors
     spmc_queue.hpp              # broadcast to every subscribed reader
+    spmc_byte_ring.hpp          # two-tier and record-banked variable-length broadcast
     masked_mpmc_queue.hpp       # work sharing with a caller-scheduled reset
     rotating_masked_mpmc_queue.hpp  # work sharing with automatic ticket rollover
+    experimental/record_banked_spsc_byte_ring.hpp  # variable-length SPSC records
     experimental/optimized_broadcast_buffer.hpp  # variable-length byte ring
   tests/
   benchmarks/
@@ -72,9 +74,23 @@ storage scheme and lets the application schedule a reset during a drain.
 When migrating from the experimental headers, drop `experimental/` from both
 include paths and use `bring::MaskedMpmcQueue` or `bring::RotatingMaskedMpmcQueue`.
 
-The [variable-length byte ring](cpp/implementations/include/bring/experimental/optimized_broadcast_buffer.hpp)
-is retained for future work on broadcasting variable-size records. Its tests and
-benchmark are available, along with the [known issues with record framing and slot reuse](docs/spmc_queue.md#what-was-unsafe-in-the-earlier-experiments).
+The [record-banked SPSC byte ring](docs/record_banked_spsc_byte_ring.md) lets one
+writer and one reader work directly in variable-length frames. It rotates the
+publication cache line after a group of records, regardless of their lengths.
+
+The [SPMC byte rings](docs/spmc_byte_ring.md) broadcast variable-length records
+to independent readers that can join at the live tail. Both use one contiguous
+byte arena and segment pins. One publishes through a fine and a coarse cursor,
+the other rotates publication across banks by record number. See the
+[Firedancer Tango comparison](docs/benchmarks/results/2026-11-21-spmc-byte-tango/README.md)
+for throughput and memory use and the
+[reader-padding and publication experiments](docs/benchmarks/results/2026-11-21-spmc-byte-large-records/README.md)
+for results with each reader matched to its own writer. The
+[publication comparison](docs/benchmarks/results/2026-11-21-spmc-byte-publication/README.md)
+also evaluates offset banking, an in-bank segment seal and inline frame headers.
+The earlier
+[broadcast byte-ring prototype](cpp/implementations/include/bring/experimental/optimized_broadcast_buffer.hpp)
+is retained with its [design notes](docs/spmc_queue.md#what-was-unsafe-in-the-earlier-experiments).
 
 ## Probes and benchmarks
 

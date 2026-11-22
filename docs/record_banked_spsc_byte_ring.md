@@ -1,0 +1,107 @@
+# Record-banked SPSC byte ring
+
+`RecordBankedSpscByteRing` transfers variable-length records in FIFO order
+between one producer and one consumer. Both can work directly on bytes in a
+single allocation. Each successful write publishes the complete record before
+returning, even if the writer then goes idle.
+
+```cpp
+#include <bring/experimental/record_banked_spsc_byte_ring.hpp>
+#include <cstdint>
+#include <cstring>
+#include <span>
+
+int main() {
+    using Ring = bring::experimental::RecordBankedSpscByteRing<65536, 4>;
+    auto [writer, reader] = Ring::create();
+
+    std::uint32_t sent = 42;
+    if (!writer.try_write(sizeof(sent), [&](std::span<std::byte> bytes) noexcept {
+        std::memcpy(bytes.data(), &sent, sizeof(sent));
+    })) return 1;
+
+    std::uint32_t received = 0;
+    if (!reader.try_consume([&](std::span<const std::byte> bytes) noexcept {
+        if (bytes.size() == sizeof(received))
+            std::memcpy(&received, bytes.data(), sizeof(received));
+    })) return 1;
+
+    return received == sent ? 0 : 1;
+}
+```
+
+Both endpoints are move-only. Synchronize a transfer to another thread while
+the endpoint is idle. A callback must be nonthrowing and keep its span within
+the call. A writer initializes the entire span. Reentering, moving, or
+destroying the active endpoint during the callback violates the borrow.
+An unsuccessful call returns `false` without invoking the callback. The caller
+chooses when to retry.
+
+## Where the reader looks
+
+Each frame consists of a four-byte length immediately followed by its payload.
+Frames occupy consecutive bytes within a segment, with no alignment padding.
+Payloads can start at unaligned addresses. Zero-length frames consume four bytes.
+
+Both endpoints count records from zero at each segment start. With the defaults,
+records 0–7 use bank 0, records 8–15 use bank 1, and records 64–71 use bank 0
+again. A bank occupies one 64-byte cache line. After filling a frame, the writer
+release-stores its **ending byte offset** into the bank selected by its **record
+number**. The reader knows where to look before reading the length. An acquire
+of that bank lets it parse all frames through the observed end using its private
+offset. The reader and writer can therefore refresh different cache lines even
+inside the same segment. They can still meet at the same bank.
+
+## Segment reuse and capacity
+
+The template arguments are `CapacityBytes`, `SegmentCount`, `RecordsPerBank`
+and `BankCount`. Both bank parameters default to eight. They and the segment
+count are powers of two. The ring has at least two equal segments and each must
+hold at least a length field. The largest accepted payload is
+`Ring::max_record_size`, or `Ring::segment_size - 4`. A larger request returns
+`false` immediately. Each segment must be smaller than `UINT32_MAX` bytes.
+
+A frame can exactly fill a segment. If the *next* frame will not fit, the
+writer needs a reusable successor. Once it has one, it clears the successor's
+publication state and seals the current segment by publishing its final used
+length. The reader can acquire that length to consume the remaining frames and
+skip unused tail bytes. A 4 KiB segment, for instance, holds just one 2,052-byte
+encoded frame. That limits useful backlog even with plenty of allocated bytes.
+
+After the final callback in a segment, the reader's **next consume attempt**
+can follow the seal and return the entire segment to the writer. An idle reader
+can thus withhold space. The writer caches the reader's released segment number
+and reloads it only when its known capacity runs out. With four segments and
+eight banks, the banks occupy 2 KiB, in addition to the seal words, reader
+position, endpoint state and payload allocation.
+
+## Comparing publication policies
+
+The comparison uses the same framing, callbacks and reclamation for three
+cases. Its single-bank control publishes every record on one line per segment.
+The byte-indexed control chooses among eight banks using the frame's starting
+byte offset, with either a 64-byte or 4 KiB stride. The record-indexed version
+switches banks every eight records. A stream of 512-byte encoded frames always
+selects byte bank 0 at the 64-byte stride. At the 4 KiB stride it visits the
+same banks in the same order as the record-indexed version. The benchmark exercises
+small, mixed, and 512-byte encoded frames with both zero and sixteen reader
+NOPs. See the [comparison and measurements](benchmarks/results/2026-11-20-spsc-byte-ring/README.md)
+and [correctness tests](../cpp/tests/test_spsc_byte_ring.cpp).
+
+The [Aeron and Quill comparison](benchmarks/results/2026-11-20-spsc-byte-external/README.md)
+runs the same payloads against two other publication strategies. Aeron's native
+C ring publishes the length in each record. Quill publishes a single writer
+position and uses the same four-byte frame header as this ring in the benchmark.
+
+## Caching the current segment
+
+`RecordBankedSpscByteRing` computes the addresses of the current segment's
+bytes and publication metadata from its segment number.
+`CachedRecordBankedSpscByteRing`, in the same header, keeps those two pointers
+in each endpoint. The writer updates its pointers when it opens a successor
+and the reader updates its own when it crosses a seal. Both types use the same
+frame format, bank sequence, release stores, and segment reuse protocol.
+
+The [segment-base comparison](benchmarks/results/2026-11-20-spsc-byte-cached/README.md)
+measures the two versions together with the single-bank and byte-indexed
+controls, Aeron C, and Quill.

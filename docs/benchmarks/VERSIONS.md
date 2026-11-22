@@ -18,3 +18,11 @@ repairs applied to the build copy of that revision.
 The 2P/2C worker-pool comparison builds the native work processors from
 [Abc-Arbitrage/Disruptor-cpp at `7d5b3c2`](https://github.com/Abc-Arbitrage/Disruptor-cpp/tree/7d5b3c232a2209a3b7cb1d879b50f8aac398ac19).
 The broadcast comparison uses the separate `disruptor4cpp` checkout in the table.
+
+The SPSC byte-ring comparison uses Aeron 1.53.3 (`377943b`) and Quill v13.1.0
+(`78c0696`). The [results and build instructions](results/2026-11-20-spsc-byte-external/README.md)
+identify the exact source revisions and benchmark configuration.
+
+The SPMC byte-ring comparison uses the native mcache, compact dcache, fseq and
+fctl components from [Firedancer v26.10.8](https://github.com/firedancer-io/firedancer/tree/ccf8664261dc8091bc9b97ab1e7a64f91c87d6e2/src/tango).
+See the [benchmark configuration and results](results/2026-11-21-spmc-byte-tango/README.md).

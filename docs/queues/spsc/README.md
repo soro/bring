@@ -8,9 +8,7 @@ single-producer, single-consumer endpoint API. Choose the publication scheme by 
 | `bring::BankedSpscQueue` | [banked_spsc_queue.hpp](../../../cpp/include/bring/queues/spsc/banked_spsc_queue.hpp) | One cache line per bank, up to eight banks |
 | `bring::TwoTierSpscQueue` | [two_tier_spsc_queue.hpp](../../../cpp/include/bring/queues/spsc/two_tier_spsc_queue.hpp) | Two cache lines, one for the exact end and one for the completed-block end |
 
-`bring::SpscQueue` is an alias for the banked type. Code that used the old
-`bring::experimental::DualCursorSpscQueue` alias can include
-`<bring/queues/spsc/two_tier_spsc_queue.hpp>` and use `bring::TwoTierSpscQueue`.
+`bring::SpscQueue` is an alias for the banked type.
 Both queues use a separate cache line for reader reclamation.
 
 ## API and ownership

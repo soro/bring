@@ -75,24 +75,6 @@ and reloads it only when its known capacity runs out. With four segments and
 eight banks, the banks occupy 2 KiB, in addition to the seal words, reader
 position, endpoint state and payload allocation.
 
-## Comparing publication policies
-
-The comparison uses the same framing, callbacks and reclamation for three
-cases. Its single-bank control publishes every record on one line per segment.
-The byte-indexed control chooses among eight banks using the frame's starting
-byte offset, with either a 64-byte or 4 KiB stride. The record-indexed version
-switches banks every eight records. A stream of 512-byte encoded frames always
-selects byte bank 0 at the 64-byte stride. At the 4 KiB stride it visits the
-same banks in the same order as the record-indexed version. The benchmark exercises
-small, mixed, and 512-byte encoded frames with both zero and sixteen reader
-NOPs. See the [comparison and measurements](https://github.com/soro/bring/blob/2965b5064063703e2e312ee8b3b671676fc28750/docs/benchmarks/results/2026-11-20-spsc-byte-ring/README.md)
-and [correctness tests](../../../cpp/tests/buffers/spsc/test_spsc_byte_ring.cpp).
-
-The [Aeron and Quill comparison](https://github.com/soro/bring/blob/2965b5064063703e2e312ee8b3b671676fc28750/docs/benchmarks/results/2026-11-20-spsc-byte-external/README.md)
-runs the same payloads against two other publication strategies. Aeron's native
-C ring publishes the length in each record. Quill publishes a single writer
-position and uses the same four-byte frame header as this ring in the benchmark.
-
 ## Caching the current segment
 
 `RecordBankedSpscByteRing` computes the addresses of the current segment's
@@ -102,9 +84,13 @@ in each endpoint. The writer updates its pointers when it opens a successor
 and the reader updates its own when it crosses a seal. Both types use the same
 frame format, bank sequence, release stores, and segment reuse protocol.
 
-The [segment-base comparison](https://github.com/soro/bring/blob/2965b5064063703e2e312ee8b3b671676fc28750/docs/benchmarks/results/2026-11-20-spsc-byte-cached/README.md)
-measures the two versions together with the single-bank and byte-indexed
-controls, Aeron C, and Quill.
+The C++ benchmarks compare both address policies with Aeron C and Quill
+over small, mixed-size and 508-byte payloads. For tiny records, the
+segment-base comparison calibrated each reader against its own writer's
+instruction count. [Segment-base measurements](https://github.com/soro/bring/blob/2965b5064063703e2e312ee8b3b671676fc28750/docs/benchmarks/results/2026-11-20-spsc-byte-cached/README.md) · [Aeron and Quill comparison](https://github.com/soro/bring/blob/2965b5064063703e2e312ee8b3b671676fc28750/docs/benchmarks/results/2026-11-20-spsc-byte-external/README.md)
+
+Both address policies share coverage for empty records, exact-fit records,
+segment reuse and ordered delivery. [Correctness tests](../../../cpp/tests/buffers/spsc/test_spsc_byte_ring.cpp)
 
 ## Rust
 

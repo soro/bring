@@ -66,23 +66,6 @@ to admit broadcast readers, or distribute a fixed set of MPMC endpoints.
 Typed writers accept an in-place factory. Byte writers lend the final payload
 to a fill callback. [Mojo API and examples](mojo/README.md)
 
-## Reproducing earlier experiments
-
-Commit `4cd424c` contains the byte-buffer experiments, their comparison
-programs, calibration data and reproduction scripts. Use a detached worktree
-to run the commands from the November byte-buffer reports in their original
-layout.
-
-```sh
-git worktree add --detach ../bring-byte-experiments 4cd424c
-cd ../bring-byte-experiments
-```
-
-Commit `93763ed` preserves the earlier fixed-size queue experiments.
-The [original broadcast byte-buffer prototype](cpp/include/bring/buffers/spmc/legacy/optimized_broadcast_buffer.hpp)
-is kept for future work. Its [design notes](docs/queues/spmc/README.md#what-was-unsafe-in-the-earlier-experiments)
-describe the reuse problems that prompted the current segment-pin protocol.
-
 ## Rust
 
 ```rust
@@ -99,11 +82,8 @@ endpoint to its worker. For zero-copy reads, `try_consume` lends the record
 for the duration of a callback. Byte writers can fill an initialized slice
 with `try_write_with`. The MPMC module requires target support for 64-bit atomics.
 
-When migrating from the prototype Rust crate, choose
-`bring::queues::spsc::TwoTierSpscQueue` to keep exact and coarse writer
-cursors. The current `SpscQueue` alias selects banked publication. The
-three prototype implementations and their guard APIs are available at
-commit `2965b50`.
+The `SpscQueue` alias selects banked publication. Use `TwoTierSpscQueue` for
+separate exact and completed-block publication cursors.
 
 ```sh
 cargo test --workspace

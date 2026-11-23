@@ -2,10 +2,9 @@
 
 `SpmcBroadcastQueue` is a bounded queue with one producer. Each subscriber
 receives every item published from its registration point until it leaves.
-The queue combines segment pins,
-two publication cursors, and an admission protocol that lets new readers join a
-running producer. Git commit `93763ed` preserves the earlier fixed-size
-experiments and the initial proposal in `docs/segmented_spmc_broadcast_queue.md`.
+Segment pins protect the payload while readers borrow it. Two publication
+cursors mark the end of the initialized prefix. New readers can join a running
+producer.
 
 ## API and storage
 
@@ -73,42 +72,6 @@ There is no `std::launder` or `std::start_lifetime_as` in the data path. This us
 the C++23 rules for implicit array creation by `operator new` and suitable returned
 pointers in [intro.object](https://timsong-cpp.github.io/cppwp/n4950/intro.object).
 
-## What was unsafe in the earlier experiments
-
-The useful ideas are separate availability and reclamation, a coarse publication
-cursor, cached reader limits, and pinning the next segment before releasing the
-old one. The following details cannot be carried over unchanged:
-
-* **Registration at an exact boundary can deadlock.** Both fixed-size experiments
-  select `segment(write_pos)` for a new reader. If the writer has just completed
-  a segment, that pins the segment it needs to enter next. The writer then sees a
-  nonzero count, while the new reader waits for the write that has been blocked.
-* **The two-snapshot registration check does not reserve an incarnation.** Even
-  under sequential consistency, take capacity 16 and segment length 4. A joiner
-  snapshots tail 2 and pauses. The writer advances to 16, sees segment 0 empty,
-  enters it, and publishes item 16 (tail 17). The joiner increments segment 0 and
-  accepts because `17 - 2 < 16`. But the writer has already obtained permission to
-  overwrite positions 2 and 3 while that joiner might read their old payloads.
-  Making the increment sequentially consistent does not fix this schedule.
-  Separately, acquire loads on the writer position do not create the missing
-  synchronization with the producer's count check.
-* **Unsigned `>`/`>=` tests are not rollover-safe.** The fixed-size experiments
-  eventually misinterpret positions after integer wrap. The candidate uses
-  bounded modular distances and tests with an eight-bit position counter.
-* **Mutable pointers and overlapping producer guards weaken the API.** Multiple
-  broadcast readers must not mutate shared payload. The second experiment permits
-  multiple outstanding write guards; completing them out of order can expose
-  incomplete slots or regress the published cursor. Constructor exceptions can
-  also publish an unfinished guard. Callback borrows and nonthrowing construction
-  remove those protocol states from the new API.
-* **The variable-length buffer needs separate repair.** Its masked segment index
-  makes the `pos == BufferSize` generation increment unreachable. It publishes
-  `HDR_PAD` before clearing the next segment's old header, allowing a reader to
-  follow the link too early. Oversized requests can recurse indefinitely, and
-  explicitly aligned allocation is paired with the ordinary array deleter.
-  Its existing wrap tests also omit sequence checks. Variable-length framing is
-  therefore not part of this fixed-element candidate.
-
 ## Admission and reclamation invariants
 
 Let `N` be capacity, `R` the number of reclamation segments, and `S = N/R`.
@@ -132,6 +95,13 @@ This preserves tail subscription without ever pinning an unentered future segmen
 The cold count caps total registrations below the pin field's limit, including
 in-progress registrations, so merging readers cannot overflow a segment count.
 
+At an exact segment boundary, a joiner can observe the same published tail in
+two different states. If the producer has just filled its current segment, the
+reader pins that segment while it waits for the next publication. If the
+producer has already opened the successor, the reader can pin the empty
+successor because the producer has already acquired permission to write there.
+Pinning a future segment before the producer checks it would block both parties.
+
 The central safety argument is inductive over segment transitions:
 
 1. **Admission and closure are ordered on the same atomic.** A successful
@@ -152,9 +122,9 @@ The central safety argument is inductive over segment transitions:
    Following the producer around the ring, it either encounters the old pin or
    is ordered after the handoff and must observe the new one or a later release.
    Consequently an empty closed segment cannot acquire a valid old-incarnation
-   pin between its successful check and reopening. New-incarnation readers cannot
-   enter it before opening and publication. The producer's opening store therefore
-   cannot erase a live pin.
+   pin between its successful check and reopening. The opening store admits the first pin of the new
+   incarnation. A reader must separately acquire publication before it can read
+   payload there.
 4. **Publication orders payload reads; unpinning orders reuse.** Both cursors are
    release-stored after construction. Readers acquire a cursor before reading its
    certified prefix. All callback reads precede their eventual release decrement.
@@ -180,8 +150,8 @@ so one common-path check covers both availability and a required pin transfer.
 ## Expected costs and tradeoffs
 
 Default geometry is four reclamation segments and eight-item publication blocks
-(smaller when the capacity requires it). This is a candidate setting, not a
-benchmark-selected optimum. Publication blocks are logical cursor intervals.
+(smaller when the capacity requires it). Publication blocks are logical
+cursor intervals.
 
 | Path | Shared control operations |
 | --- | --- |
@@ -211,7 +181,6 @@ each segment a larger shared region. A caught-up reader at a boundary can retain
 one whole consumed segment until the next publication or unregistration. Large
 subscriber counts with synchronized transitions could favor per-reader progress
 cursors, at the cost of producer scanning and a different registration protocol.
-This candidate does not establish a universal winner for that tradeoff.
 
 Coarse publication helps when readers lag far enough to use it. Caught-up readers
 still load the fine cursor, and payload lines can still bounce when the producer
@@ -219,48 +188,16 @@ and readers access adjacent items. No cursor arrangement removes that cost.
 
 ## Assembly and verification
 
-In `bring-bench`, `cpp/queues/spmc/spmc_codegen.cpp` exposes the entry
-points for inspecting 64-byte payloads. Bring commit `93763ed` preserves
-the earlier implementation used for the comparison below.
+In `bring-bench`, `cpp/queues/spmc/spmc_codegen.cpp` exposes entry points for
+inspecting 64-byte payloads. An x86-64 code-generation review with Clang 22
+and GCC 16 measured 23 instructions for a successful write and 17 for a
+cached read, including `ret`. Both paths stayed within their current segments
+and publication blocks. A callback reading only the sequence field used 11
+instructions in the cached read path. [Recorded assembly review](https://github.com/soro/bring/blob/c5936f9fba50f59f4f6a1128511566fb73af75d1/docs/queues/spmc/README.md#assembly-and-verification)
 
-With Clang 22 and GCC 16 on x86-64, the candidate's ordinary write and cached read
-are fully inlined, with no stack spills or locked instructions on those paths.
-Direct construction from a sequence also goes straight to ring storage. A cached
-read has one limit comparison; the old reader checks both publication and segment
-limits. The old out-of-line transition helpers introduce saved registers/stack
-traffic in these wrappers. The new boundary code contains the expected `lock or`
-on the producer and `lock inc/dec` (GCC: `lock add/sub`) on the reader. These are
-instruction-path observations, not measured cycle or throughput claims.
-
-Counts below include `ret`, use portable SSE code (no `-march=native` or LTO), and
-follow successful paths that cross neither a publication nor reclamation boundary.
-Read counts assume an already-acquired prefix. The immutable payload pointer is
-cached in each endpoint, eliminating a dependent load from ordinary reads without
-increasing the endpoint's cache-line footprint.
-
-| 64-byte copy path | Candidate Clang / GCC | Original Clang / GCC |
-| --- | --- | --- |
-| Write | 23 / 23 instructions | 31 / 31 instructions |
-| Cached read | 17 / 17 instructions | 30 / 27 instructions |
-
-A callback reading only the sequence field uses 11 instructions in either compiler
-on the candidate's cached path. These wrappers demonstrate code generation;
-surrounding application loops can optimize differently.
-
-The tests cover five geometries, one-item segments, aligned noncopyable payloads,
-tail subscription at every ring offset, full queues, skipped backlog, endpoint
-moves/destruction, batch continuity, eight-bit rollover, registration while a
-constructor is paused, four concurrent readers, and concurrent registration churn
-without a permanent reader. Sanitizers check executed schedules; neither stress
-tests nor x86 assembly inspection exhaust all C++ memory-model executions.
-No throughput benchmarks were run while the machine was occupied by OpenROAD.
-
-Validation on the final candidate: 41 debug tests (including borrow assertions),
-40 release tests with Clang and GCC, header smoke tests, 40 tests under combined
-ASan/UBSan, and seven concurrency/safety tests under TSan. LeakSanitizer is disabled
-for the ASan run in this environment. The TSan cases include reader churn and
-multi-reader payload verification across eight-bit rollover. The GCC build uses
-`-Wall -Wextra -Wpedantic`; sanitizer builds use `-O1 -g -DNDEBUG`.
+The C++ tests cover tail subscriptions at segment boundaries, pinned-segment
+backpressure, partial batches, counter wrap, and concurrent registration and
+destruction while the producer advances. [Broadcast queue tests](../../../cpp/tests/queues/spmc/test_spmc_broadcast_queue.cpp)
 
 ## Rust
 

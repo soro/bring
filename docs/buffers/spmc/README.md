@@ -118,15 +118,6 @@ The `spmc_byte_compare` target lives in `bring-bench`. Its runner uses
 For writer+1 runs, calibrate each implementation and trace against that
 executable before measuring throughput. [Benchmark repository](https://github.com/soro/bring-benchmarks)
 
-## Earlier designs
-
-Commit `4cd424c` preserves the two-tier, fixed-record, in-bank seal and
-folded-offset policies and the measurements that compared them. The original
-broadcast byte ring remains available for future work under
-[`buffers/spmc/legacy`](../../../cpp/include/bring/buffers/spmc/legacy/optimized_broadcast_buffer.hpp).
-Its [reuse and registration notes](../../queues/spmc/README.md#what-was-unsafe-in-the-earlier-experiments)
-explain why the retained buffers use the pin protocol above.
-
 ## Rust
 
 `bring::buffers::spmc` exports `SizeWeightedSpmcByteRing` and

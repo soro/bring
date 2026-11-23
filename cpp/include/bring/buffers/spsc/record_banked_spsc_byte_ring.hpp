@@ -18,24 +18,16 @@
 
 namespace bring::detail
 {
-enum class BankIndex
-{
-    record,
-    byte
-};
-
 // All positions stored in a bank are complete frame ends within its segment.
-template <std::size_t CapacityBytes, std::size_t SegmentCount, std::size_t Stride, std::size_t BankCount, BankIndex Index,
-          bool CacheSegmentBases = false>
+template <std::size_t CapacityBytes, std::size_t SegmentCount, std::size_t RecordsPerBank, std::size_t BankCount, bool CacheSegmentBases>
 class BasicSpscByteRing
 {
     using Offset = std::uint32_t;
-    static constexpr bool track_ordinal = Index == BankIndex::record && BankCount > 1;
     static constexpr Offset open_segment = std::numeric_limits<Offset>::max();
     static constexpr std::size_t cache_line_size = 64;
     static_assert(SegmentCount >= 2 && std::has_single_bit(SegmentCount));
     static_assert(CapacityBytes % SegmentCount == 0);
-    static_assert(std::has_single_bit(Stride) && std::has_single_bit(BankCount));
+    static_assert(std::has_single_bit(RecordsPerBank) && std::has_single_bit(BankCount));
     static_assert(std::atomic<Offset>::is_always_lock_free && std::atomic<std::size_t>::is_always_lock_free);
 
   public:
@@ -101,9 +93,9 @@ class BasicSpscByteRing
         return sequence & (SegmentCount - 1);
     }
 
-    static constexpr std::size_t bank_index(Offset ordinal, Offset offset) noexcept
+    static constexpr std::size_t bank_index(Offset ordinal) noexcept
     {
-        return ((Index == BankIndex::byte ? offset : ordinal) / Stride) & (BankCount - 1);
+        return (ordinal / RecordsPerBank) & (BankCount - 1);
     }
 
   public:
@@ -129,8 +121,8 @@ class BasicSpscByteRing
                 if (next == segment_limit_)
                     return false;
             }
-            // The credit covers all old reads of this physical segment. A byte
-            // size pattern may skip a bank for arbitrarily many visits.
+            // The credit covers all old reads of this physical segment. Clear all
+            // banks, including ones the last visit had too few records to use.
             auto &successor = state_->segments[slot(next)];
             for (auto &bank : successor.banks)
                 bank.end.store(0, std::memory_order_relaxed);
@@ -165,11 +157,11 @@ class BasicSpscByteRing
 
             const auto physical = slot(segment_);
             auto *header = address_.bytes(*state_, physical) + offset_;
-            const auto bank = bank_index(ordinal_, offset_);
+            const auto bank = bank_index(ordinal_);
             std::memcpy(header, &length, sizeof(length));
             std::invoke(std::forward<F>(fill), std::span<std::byte>{header + sizeof(length), size});
             offset_ += footprint;
-            if constexpr (track_ordinal)
+            if constexpr (BankCount > 1)
                 ++ordinal_;
             address_.metadata(*state_, physical).banks[bank].end.store(offset_, std::memory_order_release);
             return true;
@@ -192,7 +184,7 @@ class BasicSpscByteRing
         bool refresh() noexcept
         {
             auto &current = address_.metadata(*state_, slot(segment_));
-            const auto end = current.banks[bank_index(ordinal_, offset_)].end.load(std::memory_order_acquire);
+            const auto end = current.banks[bank_index(ordinal_)].end.load(std::memory_order_acquire);
             if (end > offset_)
             {
                 readable_end_ = end;
@@ -238,7 +230,7 @@ class BasicSpscByteRing
             assert(sizeof(length) + static_cast<std::size_t>(length) <= readable_end_ - offset_);
             std::invoke(std::forward<F>(consume), std::span<const std::byte>{header + sizeof(length), length});
             offset_ += static_cast<Offset>(sizeof(length) + length);
-            if constexpr (track_ordinal)
+            if constexpr (BankCount > 1)
                 ++ordinal_;
             return true;
         }
@@ -265,8 +257,8 @@ namespace bring
 // Move-only endpoints, one thread per endpoint. Synchronize an idle handoff.
 // Keep spans inside their callbacks and do not reenter or move that endpoint.
 template <std::size_t CapacityBytes, std::size_t SegmentCount, std::size_t RecordsPerBank = 8, std::size_t BankCount = 8>
-using RecordBankedSpscByteRing = detail::BasicSpscByteRing<CapacityBytes, SegmentCount, RecordsPerBank, BankCount, detail::BankIndex::record>;
+using RecordBankedSpscByteRing = detail::BasicSpscByteRing<CapacityBytes, SegmentCount, RecordsPerBank, BankCount, false>;
 
 template <std::size_t CapacityBytes, std::size_t SegmentCount, std::size_t RecordsPerBank = 8, std::size_t BankCount = 8>
-using CachedRecordBankedSpscByteRing = detail::BasicSpscByteRing<CapacityBytes, SegmentCount, RecordsPerBank, BankCount, detail::BankIndex::record, true>;
+using CachedRecordBankedSpscByteRing = detail::BasicSpscByteRing<CapacityBytes, SegmentCount, RecordsPerBank, BankCount, true>;
 } // namespace bring

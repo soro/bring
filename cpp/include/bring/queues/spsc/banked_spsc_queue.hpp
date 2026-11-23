@@ -361,7 +361,7 @@ class BasicSpscQueue
 // Single-item reads release a completed segment on the next read operation
 // (even an empty one), or explicitly by Reader::release(). Batch reads release
 // all completed segments after their callback returns.
-// See docs/spsc_queue.md for memory orders, layout, and banked publication.
+// See docs/queues/spsc/README.md for memory orders, layout, and banked publication.
 template <typename T, std::size_t Capacity, QueueOptions Options = {}>
 using BankedSpscQueue = detail::BasicSpscQueue<T, Capacity, detail::resolve_queue_options<Capacity, Options, 64>()>;
 

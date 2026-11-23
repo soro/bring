@@ -14,10 +14,8 @@ namespace
 {
 using RecordBanked = bring::RecordBankedSpscByteRing<128, 2, 2, 4>;
 using CachedRecordBanked = bring::CachedRecordBankedSpscByteRing<128, 2, 2, 4>;
-using bring::detail::BankIndex;
-using ByteBanked = bring::detail::BasicSpscByteRing<128, 2, 8, 4, BankIndex::byte>;
-using SingleBank = bring::detail::BasicSpscByteRing<128, 2, 1, 1, BankIndex::record>;
-using Policies = ::testing::Types<RecordBanked, CachedRecordBanked, ByteBanked, SingleBank>;
+using SingleBank = bring::RecordBankedSpscByteRing<128, 2, 1, 1>;
+using Policies = ::testing::Types<RecordBanked, CachedRecordBanked, SingleBank>;
 
 template <class Queue> class SpscByteRingTest : public ::testing::Test
 {

@@ -1,5 +1,4 @@
 #include "bring/buffers/spmc/inline_header_spmc_byte_ring.hpp"
-#include "bring/buffers/spmc/legacy/optimized_broadcast_buffer.hpp"
 #include "bring/buffers/spmc/size_weighted_spmc_byte_ring.hpp"
 #include "bring/buffers/spsc/record_banked_spsc_byte_ring.hpp"
 #include "bring/queues/mpmc/masked_mpmc_queue.hpp"
@@ -9,7 +8,6 @@
 
 #include <cstddef>
 #include <cstdlib>
-#include <cstring>
 #include <span>
 #include <type_traits>
 
@@ -96,22 +94,6 @@ int main()
         using TwoTier = bring::TwoTierSpscQueue<Payload, 2>;
         auto [writer, reader] = TwoTier::create();
         check_two_slot_queue(writer, reader);
-    }
-    {
-        BroadcastRingBuffer<4096, 4> buffer;
-        auto subscriber = buffer.subscribe();
-        const char message[] = "bring";
-
-        {
-            auto guard = buffer.allocate(sizeof(message));
-            require(guard.has_value());
-            std::memcpy(guard->data(), message, sizeof(message));
-        }
-
-        auto value = subscriber.poll();
-        require(value.has_value());
-        require(value->size() == sizeof(message));
-        require(std::memcmp(value->data(), message, sizeof(message)) == 0);
     }
 
     return 0;

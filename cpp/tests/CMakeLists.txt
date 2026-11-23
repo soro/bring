@@ -39,7 +39,6 @@ bring_add_test(test_spmc_broadcast_queue queues/spmc/test_spmc_broadcast_queue.c
 set_tests_properties(test_spmc_broadcast_queue PROPERTIES TIMEOUT 90)
 bring_add_test(test_spmc_byte_ring buffers/spmc/test_spmc_byte_ring.cpp)
 set_tests_properties(test_spmc_byte_ring PROPERTIES TIMEOUT 45)
-bring_add_test(test_optimized_broadcast_buffer buffers/spmc/test_optimized_broadcast_buffer.cpp)
 
 add_executable(test_header_smoke test_header_smoke.cpp)
 target_link_libraries(test_header_smoke PRIVATE bring::bring)

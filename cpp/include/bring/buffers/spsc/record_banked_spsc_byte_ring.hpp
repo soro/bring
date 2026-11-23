@@ -1,7 +1,5 @@
 #pragma once
 
-#include "bring/detail/endpoint_access.hpp"
-
 #include <array>
 #include <atomic>
 #include <bit>
@@ -102,7 +100,6 @@ class BasicSpscByteRing
     class alignas(cache_line_size) Writer
     {
         friend class BasicSpscByteRing;
-        [[no_unique_address]] bring::detail::EndpointAccess access_;
         std::shared_ptr<State> state_;
         std::size_t segment_ = 0;
         std::size_t segment_limit_ = SegmentCount; // Exclusive. Includes cached reader releases.
@@ -147,7 +144,6 @@ class BasicSpscByteRing
         [[nodiscard]] bool try_write(std::size_t size, F &&fill) noexcept
         {
             assert(state_);
-            bring::detail::EndpointAccess::Guard guard(access_);
             if (size > max_record_size)
                 return false;
             const auto length = static_cast<Offset>(size);
@@ -171,7 +167,6 @@ class BasicSpscByteRing
     class alignas(cache_line_size) Reader
     {
         friend class BasicSpscByteRing;
-        [[no_unique_address]] bring::detail::EndpointAccess access_;
         std::shared_ptr<State> state_;
         std::size_t segment_ = 0;
         Offset offset_ = 0;
@@ -221,7 +216,6 @@ class BasicSpscByteRing
         [[nodiscard]] bool try_consume(F &&consume) noexcept
         {
             assert(state_);
-            bring::detail::EndpointAccess::Guard guard(access_);
             if (offset_ == readable_end_ && !refresh())
                 return false;
             const auto *header = address_.bytes(*state_, slot(segment_)) + offset_;
@@ -255,7 +249,8 @@ class BasicSpscByteRing
 namespace bring
 {
 // Move-only endpoints, one thread per endpoint. Synchronize an idle handoff.
-// Keep spans inside their callbacks and do not reenter or move that endpoint.
+// Keep spans inside their callbacks. Wait until the callback finishes before
+// using, moving, or destroying its endpoint.
 template <std::size_t CapacityBytes, std::size_t SegmentCount, std::size_t RecordsPerBank = 8, std::size_t BankCount = 8>
 using RecordBankedSpscByteRing = detail::BasicSpscByteRing<CapacityBytes, SegmentCount, RecordsPerBank, BankCount, false>;
 

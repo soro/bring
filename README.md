@@ -37,6 +37,12 @@ ctest --preset clang-mold-debug
 Use `clang-mold-release` for optimized builds. A regular CMake configuration also
 works, including `cmake -S cpp -B build/cpp` for C++ alone. Consumers can use the
 `bring::bring` target or installed CMake package. All headers require C++23.
+Use the same `NDEBUG` setting across translation units that include Bring headers.
+
+Keep each endpoint on one thread at a time and synchronize any handoff. Keep
+references, pointers, and spans borrowed from the queue within their callbacks.
+Wait for a callback or payload constructor to return before operating on,
+moving, resetting, or destroying its endpoint.
 
 ```cpp
 #include <bring/queues/spsc/spsc_queue.hpp>

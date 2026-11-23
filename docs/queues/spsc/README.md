@@ -44,11 +44,11 @@ endpoint can exhaust available data/space and keep returning false.
 | Operation | Result |
 | --- | --- |
 | `writer.try_emplace(args...)` | Constructs one item; false when cached/reloaded capacity is exhausted. Requires a nonthrowing constructor. |
-| `writer.try_write(value)` | Copies one item with `memcpy`; false when full. |
-| `writer.write_batch(span<const T>)` | Copies an accepted prefix; returns its length. |
+| `writer.try_write(value)` | Copy-constructs one item in its slot. Returns false when full. |
+| `writer.write_batch(span<const T>)` | Copies an accepted prefix with `memcpy` and returns its length. |
 | `writer.produce_batch(max_count, callback)` | Gives a writable span to a nonthrowing callback, then publishes it. The callback initializes every element. |
 | `writer.produce_up_to(max_count, callback)` | Offers a contiguous span. The callback initializes a prefix and returns its length. The writer publishes that prefix and returns the count. |
-| `reader.try_read(value)` | Copies one live item into an existing object; false when empty. |
+| `reader.try_read(value)` | Assigns one live item to an existing object; false when empty. Requires trivial, nonthrowing copy assignment. |
 | `reader.try_consume(callback)` | Borrows one const item for a nonthrowing callback. |
 | `reader.consume_batch(max_count, callback)` | Borrows a contiguous const span; returns its length. |
 | `reader.release()` | Publishes a completed reclamation segment without requesting another item. |
@@ -61,25 +61,31 @@ before its call returns, including a short final batch. There is no hidden
 producer flush requirement. Zero-length batch requests do nothing and invoke no
 callback; use `release()` to release a completed reader segment explicitly.
 
-A borrowed reference or span expires when its callback returns. Do not retain it,
-reenter the same endpoint, or move/destroy that endpoint during the callback.
-Debug builds detect overlapping operations and moves; release builds add no
-borrow-tracking instructions. The API cannot prevent a C++ callback from leaking
-a pointer. Calling the opposite endpoint from a callback is supported, subject
-to each endpoint's thread confinement.
+A borrowed reference, pointer, or span expires when its callback returns. Wait
+until the callback or payload constructor returns before using, moving, or
+destroying its endpoint. A callback may use the opposite endpoint subject to
+that endpoint's thread confinement.
 
 All payloads must be unqualified, non-array object types with trivial destructors.
-`try_emplace` also supports types that are not implicit-lifetime types. Byte-copy
-writes additionally require a trivial copy constructor and trivial copyability;
-trivial copyability alone admits assignment-only types whose lifetimes cannot be
-started this way. `produce_batch` requires trivial default construction and starts
-element lifetimes by default-initialization without zero-filling. The same
+`try_emplace` also supports types that are not implicit-lifetime types.
+`try_write` requires trivial, nonthrowing copy construction. An implicitly
+copied union uses its object representation. For a union source whose storage
+overlaps a neighboring member, use `try_emplace` with a constructor that
+initializes the active member explicitly.
+
+`write_batch` requires trivial copyability and trivial copy construction.
+Supply a contiguous span of live, initialized `T` objects. Keep the source
+bytes readable and stable throughout the call, with storage disjoint from the
+ring. Base subobjects and members declared `[[no_unique_address]]` are excluded,
+including when the span has one element.
+
+`produce_batch` requires trivial default construction and starts element
+lifetimes by default-initialization without zero-filling. The same
 requirements apply to `produce_up_to`. Use it for a source such as a packet
 receive burst that can return fewer descriptors than requested. If the callback
 returns zero or a count larger than the offered span, the writer publishes
 nothing and returns zero. The callback is skipped when no space is offered.
-Read-copy only
-copies into an already live object. Copy source and destination must not overlap.
+Use `try_consume` for payloads that lack trivial, nonthrowing copy assignment.
 
 ## Layout and ordinary operations
 
@@ -215,11 +221,11 @@ The new suite covers one/two/eight-bank configurations,
 capacity pressure, explicit and empty-read reclamation, immediate partial-block
 visibility, batches spanning publication blocks and multiple reader segments,
 physical ring wrap, callback publication timing, moves with pending data,
-small-counter rollover, construction of non-implicit-lifetime payloads, and
-64/128-byte endpoint and array-base alignment, including contiguous odd-sized
-and over-aligned payloads. Layout tests verify the absence of inter-block padding. Debug tests
-also exercise overlap assertions. Threaded variants transfer across many ring and
-counter wraps. The [SPSC proof guide](../../../proofs/README.md) explains the
+small-counter rollover, and construction of non-implicit-lifetime payloads.
+The scalar copy tests cover base subobjects. Layout tests cover 64/128-byte
+endpoint and array-base alignment, contiguous odd-sized and over-aligned
+payloads, and the absence of inter-block padding. Threaded variants transfer
+across many ring and counter wraps. The [SPSC proof guide](../../../proofs/README.md) explains the
 weak-memory model of banked publication, the unsigned availability test, and
 the remaining obligations for the C++ implementation.
 

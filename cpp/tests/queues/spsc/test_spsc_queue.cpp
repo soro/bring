@@ -1,6 +1,8 @@
 #include "bring/queues/spsc/banked_spsc_queue.hpp"
 #include "bring/queues/spsc/two_tier_spsc_queue.hpp"
 
+#include "../typed_copy_out.hpp"
+
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -460,18 +462,77 @@ TEST(SpscQueueLifetime, ExplicitConstructionSupportsNonImplicitLifetimeTypes)
     }
 }
 
-#ifndef NDEBUG
-TEST(SpscQueueBorrow, RejectsOverlappingReaderOperations)
+TEST(SpscQueueCopyIn, CopiesBaseSubobject)
 {
-    auto [writer, reader] = Queue<>::create();
-    ASSERT_TRUE(writer.try_write(1));
-    EXPECT_DEATH((void)reader.try_consume([&](const auto &) noexcept { reader.release(); }), "active_");
+    using Payload = typed_copy_out::PaddedPayload;
+    typed_copy_out::Destination source;
+    source.sequence = 42u;
+    source.flag = 'A';
+    const Payload &base = source;
+
+    const auto check = [&](auto endpoints)
+    {
+        ASSERT_TRUE(endpoints.writer.try_write(base));
+        ASSERT_TRUE(endpoints.reader.try_consume(
+            [](const Payload &value) noexcept
+            {
+                EXPECT_EQ(value.sequence, 42u);
+                EXPECT_EQ(value.flag, 'A');
+            }));
+    };
+    check(bring::BankedSpscQueue<Payload, 8>::create());
+    check(bring::TwoTierSpscQueue<Payload, 8>::create());
 }
 
-TEST(SpscQueueBorrow, RejectsMovingWriterFromCallback)
+struct NontrivialCopyAssignment
 {
-    auto [writer, reader] = Queue<>::create();
-    EXPECT_DEATH((void)writer.produce_batch(1, [&](auto) noexcept { auto moved = std::move(writer); }), "active_");
+    int value;
+
+    explicit NontrivialCopyAssignment(int n) noexcept : value(n) {}
+    NontrivialCopyAssignment(const NontrivialCopyAssignment &) = default;
+    NontrivialCopyAssignment &operator=(const NontrivialCopyAssignment &other) noexcept
+    {
+        value = other.value;
+        return *this;
+    }
+};
+static_assert(std::is_trivially_copy_constructible_v<NontrivialCopyAssignment>);
+static_assert(!std::is_trivially_copyable_v<NontrivialCopyAssignment>);
+
+template <typename Writer, typename T>
+concept CanWriteBatch = requires(Writer &writer, std::span<const T> values) { writer.write_batch(values); };
+
+TEST(SpscQueueCopyIn, ScalarCopyAllowsNontrivialCopyAssignment)
+{
+    using Payload = NontrivialCopyAssignment;
+    const Payload source{42};
+    const auto check = [&](auto endpoints)
+    {
+        static_assert(!CanWriteBatch<decltype(endpoints.writer), Payload>);
+        ASSERT_TRUE(endpoints.writer.try_write(source));
+        ASSERT_TRUE(endpoints.reader.try_consume([](const Payload &value) noexcept { EXPECT_EQ(value.value, 42); }));
+    };
+    check(bring::BankedSpscQueue<Payload, 8>::create());
+    check(bring::TwoTierSpscQueue<Payload, 8>::create());
 }
-#endif
+
+TEST(SpscQueueCopyOut, BankedPreservesAdjacentMember)
+{
+    auto [writer, reader] = bring::BankedSpscQueue<typed_copy_out::PaddedPayload, 8>::create();
+    typed_copy_out::preserves_adjacent_member(writer, reader, true);
+}
+
+TEST(SpscQueueCopyOut, TwoTierPreservesAdjacentMember)
+{
+    auto [writer, reader] = bring::TwoTierSpscQueue<typed_copy_out::PaddedPayload, 8>::create();
+    typed_copy_out::preserves_adjacent_member(writer, reader, true);
+}
+
+TEST(SpscQueueCopyOut, BorrowsNonassignablePayload)
+{
+    auto banked = bring::BankedSpscQueue<typed_copy_out::NonAssignable, 8>::create();
+    auto two_tier = bring::TwoTierSpscQueue<typed_copy_out::NonAssignable, 8>::create();
+    typed_copy_out::borrows_nonassignable_payload(banked.writer, banked.reader, true);
+    typed_copy_out::borrows_nonassignable_payload(two_tier.writer, two_tier.reader, true);
+}
 } // namespace

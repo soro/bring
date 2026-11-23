@@ -1,7 +1,6 @@
 #pragma once
 
 #include "bring/queues/mpmc/detail/masked_mpmc_storage.hpp"
-#include "bring/detail/endpoint_access.hpp"
 
 #include <algorithm>
 #include <array>
@@ -61,7 +60,6 @@ template <typename T, std::size_t Capacity, std::size_t Producers, std::size_t C
         std::shared_ptr<State> owner_;
         typename Storage::CompletionRow *row_;
         typename Storage::LocalProgress progress_;
-        [[no_unique_address]] detail::EndpointAccess access_;
         Writer(const std::shared_ptr<State> &state, std::size_t id) noexcept : owner_(state), row_(&state->storage.ready_rows[id]) {}
 
       public:
@@ -73,7 +71,6 @@ template <typename T, std::size_t Capacity, std::size_t Producers, std::size_t C
         [[nodiscard]] Result try_emplace(Args &&...args) noexcept
         {
             assert(owner_);
-            detail::EndpointAccess::Guard guard(access_);
             Ticket ticket;
             const auto result = progress_.template claim<true>(owner_->storage, owner_->cursors, *row_, ticket);
             if (result == Result::success)
@@ -98,7 +95,6 @@ template <typename T, std::size_t Capacity, std::size_t Producers, std::size_t C
         std::shared_ptr<State> owner_;
         typename Storage::CompletionRow *row_;
         typename Storage::LocalProgress progress_;
-        [[no_unique_address]] detail::EndpointAccess access_;
         Reader(const std::shared_ptr<State> &state, std::size_t id) noexcept : owner_(state), row_(&state->storage.released_rows[id]) {}
 
       public:
@@ -110,7 +106,6 @@ template <typename T, std::size_t Capacity, std::size_t Producers, std::size_t C
         [[nodiscard]] Result try_consume(F &&consume) noexcept
         {
             assert(owner_);
-            detail::EndpointAccess::Guard guard(access_);
             Ticket ticket;
             const auto result = progress_.template claim<false>(owner_->storage, owner_->cursors, *row_, ticket);
             if (result == Result::success)
@@ -123,7 +118,7 @@ template <typename T, std::size_t Capacity, std::size_t Producers, std::size_t C
         }
 
         [[nodiscard]] Result try_read(T &value) noexcept
-            requires std::is_nothrow_copy_assignable_v<T>
+            requires(std::is_trivially_copy_assignable_v<T> && std::is_nothrow_copy_assignable_v<T>)
         {
             return try_consume([&value](const T &source) noexcept { value = source; });
         }

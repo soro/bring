@@ -1,7 +1,6 @@
 #pragma once
 
 #include "bring/detail/batch_fill.hpp"
-#include "bring/detail/endpoint_access.hpp"
 #include "bring/queues/queue_options.hpp"
 
 #include <algorithm>
@@ -137,7 +136,6 @@ class BasicSpmcBroadcastQueue
     class alignas(cache_line_size) Writer
     {
         friend class BasicSpmcBroadcastQueue;
-        [[no_unique_address]] EndpointAccess access_;
         std::shared_ptr<State> owner_;
         T *payload_;
         Counter pos_ = 0;
@@ -194,7 +192,6 @@ class BasicSpmcBroadcastQueue
         [[nodiscard]] bool try_emplace(Args &&...args) noexcept
         {
             assert(owner_);
-            EndpointAccess::Guard guard(access_);
             if (!prepare_write())
                 return false;
             const auto begin = pos_;
@@ -211,12 +208,12 @@ class BasicSpmcBroadcastQueue
         }
 
         // Batches stop at a reclamation-segment boundary, always contiguous.
-        // Source must not overlap queue storage.
+        // Supply live, initialized T objects with stable bytes and storage disjoint
+        // from the ring. Base subobjects and [[no_unique_address]] members are excluded.
         [[nodiscard]] std::size_t write_batch(std::span<const T> values) noexcept
             requires(byte_copyable)
         {
             assert(owner_);
-            EndpointAccess::Guard guard(access_);
             const auto count = writable_batch(values.size());
             if (count != 0)
             {
@@ -247,7 +244,6 @@ class BasicSpmcBroadcastQueue
         [[nodiscard]] std::size_t produce_up_to(std::size_t requested, F &&fill) noexcept
         {
             assert(owner_);
-            EndpointAccess::Guard guard(access_);
             const auto offered = writable_batch(requested);
             if (offered == 0)
                 return 0;
@@ -268,7 +264,6 @@ class BasicSpmcBroadcastQueue
     class alignas(cache_line_size) Reader
     {
         friend class Subscriptions;
-        [[no_unique_address]] EndpointAccess access_;
         std::shared_ptr<State> owner_;
         const T *payload_ = nullptr;
         Counter pos_ = 0;
@@ -321,14 +316,9 @@ class BasicSpmcBroadcastQueue
         Reader() = default;
         Reader(const Reader &) = delete;
         Reader &operator=(const Reader &) = delete;
-        Reader(Reader &&other) noexcept
-            : access_(std::move(other.access_)), owner_(std::move(other.owner_)), payload_(other.payload_), pos_(other.pos_), published_(other.published_), limit_(other.limit_),
-              segment_end_(other.segment_end_)
-        {
-        }
+        Reader(Reader &&) noexcept = default;
         Reader &operator=(Reader &&other) noexcept
         {
-            access_ = std::move(other.access_);
             if (this != &other)
             {
                 unpin();
@@ -343,12 +333,10 @@ class BasicSpmcBroadcastQueue
         }
         ~Reader()
         {
-            access_.assert_idle();
             unpin();
         }
         void reset() noexcept
         {
-            access_.assert_idle();
             unpin();
             owner_.reset();
         }
@@ -358,7 +346,6 @@ class BasicSpmcBroadcastQueue
         [[nodiscard]] bool try_consume(F &&consume) noexcept
         {
             assert(owner_);
-            EndpointAccess::Guard guard(access_);
             if (!prepare_read())
                 return false;
             std::invoke(std::forward<F>(consume), *slot(pos_));
@@ -367,9 +354,9 @@ class BasicSpmcBroadcastQueue
         }
 
         [[nodiscard]] bool try_read(T &value) noexcept
-            requires(std::is_trivially_copyable_v<T>)
+            requires(std::is_trivially_copy_assignable_v<T> && std::is_nothrow_copy_assignable_v<T>)
         {
-            return try_consume([&value](const T &source) noexcept { std::memcpy(std::addressof(value), std::addressof(source), sizeof(T)); });
+            return try_consume([&value](const T &source) noexcept { value = source; });
         }
 
         template <typename F>
@@ -377,7 +364,6 @@ class BasicSpmcBroadcastQueue
         [[nodiscard]] std::size_t consume_batch(std::size_t requested, F &&consume) noexcept
         {
             assert(owner_);
-            EndpointAccess::Guard guard(access_);
             if (requested == 0 || !prepare_read())
                 return 0;
             const auto count = std::min(requested, forward_distance(limit_, pos_));
@@ -455,8 +441,10 @@ namespace bring
 // Bounded, lossless broadcast: every subscriber receives its entire suffix.
 // One thread per endpoint; concurrent calls through Subscriptions are allowed.
 // All try operations are bounded and may need a caller-controlled retry.
-// Callback references/spans expire on return. Do not reenter, move, reset, or
-// destroy the endpoint from its callback. See docs/queues/spmc/README.md for the admission and reclamation invariants.
+// References and spans expire when the callback returns. Wait until the
+// callback or payload constructor returns before using, moving, resetting, or
+// destroying its endpoint. See docs/queues/spmc/README.md for the admission and
+// reclamation invariants.
 template <typename T, std::size_t Capacity, QueueOptions Options = {}>
 using SpmcBroadcastQueue = detail::BasicSpmcBroadcastQueue<T, Capacity, detail::resolve_queue_options<Capacity, Options, 8>()>;
 

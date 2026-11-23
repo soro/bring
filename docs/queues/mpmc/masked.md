@@ -91,7 +91,8 @@ claim cursors and the endpoints' private state.
 
 The payload must be trivially destructible. Construction and consumer callbacks
 must be nonthrowing so a claimed ticket is always completed. A callback borrows
-the slot only during the call and must not reenter or move its own endpoint.
+the slot only during the call. Wait for a callback or payload constructor to
+return before using, moving, or destroying its endpoint.
 The factory initializes the cursors and row words and skips a payload-wide
 zero fill.
 

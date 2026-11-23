@@ -1,7 +1,5 @@
 #pragma once
 
-#include "bring/detail/endpoint_access.hpp"
-
 #include <array>
 #include <atomic>
 #include <bit>
@@ -20,10 +18,11 @@ namespace bring
 {
 // Each header is empty, contains payload length + 1, or seals its segment.
 // Existing subscribers hold the same segment pins as the packed byte ring.
+// Callback spans expire on return. Wait until the callback finishes before
+// using, moving, resetting, or destroying its endpoint.
 template <std::size_t CapacityBytes, std::size_t SegmentCount> class InlineHeaderSpmcByteRing
 {
     using Word = std::uint32_t;
-    using Access = detail::EndpointAccess;
     static constexpr std::size_t line_size = 64;
     static constexpr Word empty = 0;
     static constexpr Word sealed = std::numeric_limits<Word>::max();
@@ -102,7 +101,6 @@ template <std::size_t CapacityBytes, std::size_t SegmentCount> class InlineHeade
     class alignas(line_size) Writer
     {
         friend class InlineHeaderSpmcByteRing;
-        [[no_unique_address]] Access access_;
         std::shared_ptr<State> state_;
         Position pos_;
 
@@ -133,7 +131,6 @@ template <std::size_t CapacityBytes, std::size_t SegmentCount> class InlineHeade
         [[nodiscard]] bool try_write(std::size_t size, F &&fill) noexcept
         {
             assert(state_);
-            Access::Guard guard(access_);
             if (size > max_record_size)
                 return false;
             // Compare the header start with the last possible start. A
@@ -157,7 +154,6 @@ template <std::size_t CapacityBytes, std::size_t SegmentCount> class InlineHeade
     class alignas(line_size) Reader
     {
         friend class Subscriptions;
-        [[no_unique_address]] Access access_;
         std::shared_ptr<State> state_;
         Position pos_;
 
@@ -179,7 +175,6 @@ template <std::size_t CapacityBytes, std::size_t SegmentCount> class InlineHeade
         {
             if (this != &other)
             {
-                access_ = std::move(other.access_);
                 unpin();
                 state_ = std::move(other.state_);
                 pos_ = other.pos_;
@@ -188,12 +183,10 @@ template <std::size_t CapacityBytes, std::size_t SegmentCount> class InlineHeade
         }
         ~Reader()
         {
-            access_.assert_idle();
             unpin();
         }
         void reset() noexcept
         {
-            access_.assert_idle();
             unpin();
             state_.reset();
         }
@@ -203,7 +196,6 @@ template <std::size_t CapacityBytes, std::size_t SegmentCount> class InlineHeade
         [[nodiscard]] bool try_consume(F &&consume) noexcept
         {
             assert(state_);
-            Access::Guard guard(access_);
             auto value = state_->storage[pos_.segment].header(pos_.word).load(std::memory_order_acquire);
             if (value == sealed) [[unlikely]]
             {

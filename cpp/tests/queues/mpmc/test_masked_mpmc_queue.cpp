@@ -2,6 +2,8 @@
 #include "bring/queues/mpmc/masked_mpmc_queue.hpp"
 #include "bring/queues/mpmc/rotating_masked_mpmc_queue.hpp"
 
+#include "../typed_copy_out.hpp"
+
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -34,6 +36,28 @@ struct Item
 
 using Queue = MaskedMpmcQueue<Item, 8, 2, 2, 4>;
 using Result = Queue::Result;
+
+TEST(MaskedMpmc, CopyOutPreservesAdjacentMemberAndBorrowSupportsNonassignablePayload)
+{
+    using CopyQueue = MaskedMpmcQueue<typed_copy_out::PaddedPayload, 8, 1, 1>;
+    auto copy = CopyQueue::create();
+    typed_copy_out::preserves_adjacent_member(copy.writers[0], copy.readers[0], CopyQueue::Result::success);
+
+    using BorrowQueue = MaskedMpmcQueue<typed_copy_out::NonAssignable, 8, 1, 1>;
+    auto borrow = BorrowQueue::create();
+    typed_copy_out::borrows_nonassignable_payload(borrow.writers[0], borrow.readers[0], BorrowQueue::Result::success);
+}
+
+TEST(RotatingMaskedMpmc, CopyOutPreservesAdjacentMemberAndBorrowSupportsNonassignablePayload)
+{
+    using CopyQueue = RotatingMaskedMpmcQueue<typed_copy_out::PaddedPayload, 8, 1, 1>;
+    auto copy = CopyQueue::create();
+    typed_copy_out::preserves_adjacent_member(copy.writers[0], copy.readers[0], CopyQueue::Result::success);
+
+    using BorrowQueue = RotatingMaskedMpmcQueue<typed_copy_out::NonAssignable, 8, 1, 1>;
+    auto borrow = BorrowQueue::create();
+    typed_copy_out::borrows_nonassignable_payload(borrow.writers[0], borrow.readers[0], BorrowQueue::Result::success);
+}
 
 TEST(MaskedMpmc, EarlierReadyPrefixIsReadableButAReservationHoleCannotBeSkipped)
 {

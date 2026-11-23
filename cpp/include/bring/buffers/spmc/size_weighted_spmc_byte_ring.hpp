@@ -1,7 +1,5 @@
 #pragma once
 
-#include "bring/detail/endpoint_access.hpp"
-
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -160,7 +158,6 @@ template <std::size_t CapacityBytes, std::size_t SegmentCount> class SizeWeighte
     class alignas(line_size) Writer
     {
         friend class SizeWeightedSpmcByteRing;
-        [[no_unique_address]] detail::EndpointAccess access_;
         std::shared_ptr<State> state_;
         Position pos_;
 
@@ -194,7 +191,6 @@ template <std::size_t CapacityBytes, std::size_t SegmentCount> class SizeWeighte
         [[nodiscard]] bool try_write(std::size_t size, F &&fill) noexcept
         {
             assert(state_);
-            detail::EndpointAccess::Guard guard(access_);
             if (size > max_record_size)
                 return false;
             const auto length = static_cast<Offset>(size);
@@ -216,7 +212,6 @@ template <std::size_t CapacityBytes, std::size_t SegmentCount> class SizeWeighte
     class alignas(line_size) Reader
     {
         friend class Subscriptions;
-        [[no_unique_address]] detail::EndpointAccess access_;
         std::shared_ptr<State> state_;
         Position pos_;
         Offset readable_end_ = 0;
@@ -261,7 +256,6 @@ template <std::size_t CapacityBytes, std::size_t SegmentCount> class SizeWeighte
         Reader(Reader &&) noexcept = default;
         Reader &operator=(Reader &&other) noexcept
         {
-            access_ = std::move(other.access_);
             if (this != &other)
             {
                 unpin();
@@ -273,12 +267,10 @@ template <std::size_t CapacityBytes, std::size_t SegmentCount> class SizeWeighte
         }
         ~Reader()
         {
-            access_.assert_idle();
             unpin();
         }
         void reset() noexcept
         {
-            access_.assert_idle();
             unpin();
             state_.reset();
         }
@@ -288,7 +280,6 @@ template <std::size_t CapacityBytes, std::size_t SegmentCount> class SizeWeighte
         [[nodiscard]] bool try_consume(F &&consume) noexcept
         {
             assert(state_);
-            detail::EndpointAccess::Guard guard(access_);
             if (pos_.offset == readable_end_ && !refresh())
                 return false;
             const auto *header = state_->segment_base(pos_.segment) + pos_.offset;

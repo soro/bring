@@ -1,7 +1,6 @@
 #pragma once
 
 #include "bring/detail/batch_fill.hpp"
-#include "bring/detail/endpoint_access.hpp"
 #include "bring/queues/queue_options.hpp"
 
 #include <algorithm>
@@ -118,7 +117,6 @@ class BasicDualCursorSpscQueue
         std::shared_ptr<State> owner_;
         Counter pos_ = 0;
         Counter limit_ = static_cast<Counter>(Capacity);
-        [[no_unique_address]] EndpointAccess access_;
 
         explicit Writer(std::shared_ptr<State> owner) noexcept : owner_(std::move(owner)) {}
 
@@ -156,7 +154,6 @@ class BasicDualCursorSpscQueue
         [[nodiscard]] bool try_emplace(Args &&...args) noexcept
         {
             assert(owner_);
-            EndpointAccess::Guard guard(access_);
             if (!prepare_write())
                 return false;
             const auto begin = pos_;
@@ -167,26 +164,18 @@ class BasicDualCursorSpscQueue
         }
 
         [[nodiscard]] bool try_write(const T &value) noexcept
-            requires(byte_copyable)
+            requires(std::is_trivially_copy_constructible_v<T> && std::is_nothrow_copy_constructible_v<T>)
         {
-            assert(owner_);
-            EndpointAccess::Guard guard(access_);
-            if (!prepare_write())
-                return false;
-            const auto begin = pos_;
-            auto &state = *owner_;
-            std::memcpy(state.storage(begin), std::addressof(value), sizeof(T));
-            commit(state, begin, 1);
-            return true;
+            return try_emplace(value);
         }
 
         // Accepts a contiguous prefix ending no later than the physical ring end.
-        // Source storage must not overlap queue storage.
+        // Supply live, initialized T objects with stable bytes and storage disjoint
+        // from the ring. Base subobjects and [[no_unique_address]] members are excluded.
         [[nodiscard]] std::size_t write_batch(std::span<const T> values) noexcept
             requires(byte_copyable)
         {
             assert(owner_);
-            EndpointAccess::Guard guard(access_);
             const auto count = writable_batch(values.size());
             if (count != 0)
             {
@@ -219,7 +208,6 @@ class BasicDualCursorSpscQueue
         [[nodiscard]] std::size_t produce_up_to(std::size_t requested, F &&fill) noexcept
         {
             assert(owner_);
-            EndpointAccess::Guard guard(access_);
             const auto offered = writable_batch(requested);
             if (offered == 0)
                 return 0;
@@ -244,7 +232,6 @@ class BasicDualCursorSpscQueue
         Counter published_ = 0;
         Counter limit_ = 0;
         Counter segment_end_ = static_cast<Counter>(segment_size);
-        [[no_unique_address]] EndpointAccess access_;
 
         explicit Reader(std::shared_ptr<State> owner) noexcept : owner_(std::move(owner)) {}
 
@@ -287,7 +274,6 @@ class BasicDualCursorSpscQueue
         [[nodiscard]] bool try_consume(F &&consume) noexcept
         {
             assert(owner_);
-            EndpointAccess::Guard guard(access_);
             if (!prepare_read())
                 return false;
             const auto begin = pos_;
@@ -298,9 +284,9 @@ class BasicDualCursorSpscQueue
         }
 
         [[nodiscard]] bool try_read(T &value) noexcept
-            requires(std::is_trivially_copyable_v<T>)
+            requires(std::is_trivially_copy_assignable_v<T> && std::is_nothrow_copy_assignable_v<T>)
         {
-            return try_consume([&value](const T &source) noexcept { std::memcpy(std::addressof(value), std::addressof(source), sizeof(T)); });
+            return try_consume([&value](const T &source) noexcept { value = source; });
         }
 
         template <typename F>
@@ -308,7 +294,6 @@ class BasicDualCursorSpscQueue
         [[nodiscard]] std::size_t consume_batch(std::size_t requested, F &&consume) noexcept
         {
             assert(owner_);
-            EndpointAccess::Guard guard(access_);
             if (requested == 0 || !prepare_read())
                 return 0;
             const auto count = std::min({requested, distance(published_, pos_), Capacity - (pos_ & (Capacity - 1))});
@@ -331,7 +316,6 @@ class BasicDualCursorSpscQueue
         void release() noexcept
         {
             assert(owner_);
-            EndpointAccess::Guard guard(access_);
             release_completed();
         }
     };
@@ -356,8 +340,9 @@ namespace bring
 
 // One producer and one consumer, each confined to one thread at a time.
 // Factory-only, move-only endpoints prevent creating duplicate participants.
-// Operations never wait. References/spans passed to callbacks expire on return;
-// callbacks must not reenter, move, or destroy their endpoint.
+// Operations never wait. References and spans expire when the callback returns.
+// Wait until the callback or payload constructor returns before using, moving,
+// or destroying its endpoint.
 //
 // Single-item reads release a completed segment on the next read operation
 // (even an empty one), or explicitly by Reader::release(). Batch reads release

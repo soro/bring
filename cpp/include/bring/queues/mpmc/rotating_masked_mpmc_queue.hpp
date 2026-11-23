@@ -1,7 +1,6 @@
 #pragma once
 
 #include "bring/queues/mpmc/detail/masked_mpmc_storage.hpp"
-#include "bring/detail/endpoint_access.hpp"
 
 #include <algorithm>
 #include <array>
@@ -99,7 +98,6 @@ template <class T, std::size_t Capacity, std::size_t Producers, std::size_t Cons
         CursorPair *cursors_;
         CompletionRow *row_;
         typename Storage::LocalProgress progress_;
-        [[no_unique_address]] detail::EndpointAccess access_;
 
         Endpoint(const std::shared_ptr<State> &state, CompletionRow &row) noexcept : owner_(state), cursors_(&state->pairs[0]), row_(&row) {}
 
@@ -123,7 +121,6 @@ template <class T, std::size_t Capacity, std::size_t Producers, std::size_t Cons
         [[nodiscard]] Result try_emplace(Args &&...args) noexcept
         {
             assert(owner_);
-            detail::EndpointAccess::Guard guard(access_);
             Ticket ticket;
             if (!claim(ticket))
                 return Result::unavailable;
@@ -143,7 +140,6 @@ template <class T, std::size_t Capacity, std::size_t Producers, std::size_t Cons
         [[nodiscard]] Result try_consume(F &&consume) noexcept
         {
             assert(owner_);
-            detail::EndpointAccess::Guard guard(access_);
             Ticket ticket;
             if (!claim(ticket))
                 return Result::unavailable;
@@ -154,7 +150,7 @@ template <class T, std::size_t Capacity, std::size_t Producers, std::size_t Cons
         }
 
         [[nodiscard]] Result try_read(T &value) noexcept
-            requires(!Writing && std::is_nothrow_copy_assignable_v<T>)
+            requires(!Writing && std::is_trivially_copy_assignable_v<T> && std::is_nothrow_copy_assignable_v<T>)
         {
             return try_consume([&value](const T &item) noexcept { value = item; });
         }

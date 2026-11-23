@@ -46,17 +46,23 @@ Batches accept a contiguous prefix ending no later than the next reclamation
 segment boundary. Single-item construction from arguments avoids an intermediate
 payload and performs no construction on a failed write.
 
+`write_batch` copies the accepted prefix with `memcpy`. Supply a contiguous
+span of live, initialized `T` objects. Keep the source bytes readable and
+stable throughout the call, with storage disjoint from the ring. Base
+subobjects and members declared `[[no_unique_address]]` are excluded,
+including when the span has one element.
+
 With `produce_batch`, the callback initializes the entire offered span. With
 `produce_up_to`, it initializes a prefix and returns its length. All subscribed
 readers see only that prefix. The writer returns zero and publishes nothing if
 the callback reports zero or more than the offered count. Both methods skip the
 callback when no space is available.
 
-Callbacks must be nonthrowing and must neither reenter nor move/reset/destroy
-their endpoint. Borrowed references and
-spans expire on callback return; debug builds check overlapping operations.
-Consumers see `const T`. Copy buffers must not overlap the ring. Destruction or
-`reset()` unregisters a reader; a default-constructed, reset, or moved-from reader
+Callbacks must be nonthrowing. Keep borrowed references, pointers, and spans
+within the callback. Wait for a callback or payload constructor to return before
+using, moving, resetting, or destroying its endpoint.
+Consumers see `const T`. Destruction or `reset()` unregisters a reader.
+A default-constructed, reset, or moved-from reader
 can only be destroyed, reset, or assigned. Endpoints retain shared ownership, but
 ordinary data operations perform no reference-count updates. Writer destruction
 does not publish an end-of-stream marker.
@@ -64,8 +70,10 @@ does not publish an end-of-stream marker.
 Payloads must be trivially destructible. `try_emplace` accepts nonthrowing
 constructors, including non-default-constructible and non-copyable types. Copy
 publication requires a trivial copy constructor as well as trivial copyability;
-single-item copying also requires a nonthrowing copy constructor. Both in-place
-batch methods require trivial default construction. The payload is one flat,
+single-item copying also requires a nonthrowing copy constructor. `try_read`
+assigns into an existing object and requires trivial, nonthrowing copy
+assignment. Use `try_consume` for other payloads. Both in-place batch methods
+require trivial default construction. The payload is one flat,
 cache-line-aligned `T[Capacity]` allocation, with no slot headers or padding.
 The allocation returns a typed array pointer; element lifetimes start on write.
 There is no `std::launder` or `std::start_lifetime_as` in the data path. This uses

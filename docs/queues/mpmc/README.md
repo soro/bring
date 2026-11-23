@@ -141,10 +141,11 @@ For 16,384 slots, 32 slots per block and two endpoints on each side, that is
 - Give each worker its own move-only endpoint. To hand one to another thread,
   synchronize the transfer while the endpoint is idle.
 - Use `try_emplace` to construct in place or `try_write` to copy in. Use
-  `try_read` to copy out or `try_consume` to borrow a `const T&` until the
-  callback returns. `T` must be trivially destructible. The chosen construction,
-  copy, or callback must be nonthrowing. A constructor or callback must not
-  reenter, move, or destroy its own endpoint.
+  `try_read` to assign into an existing object with trivial, nonthrowing copy
+  assignment. `try_consume` borrows a `const T&` until the callback returns
+  and works with nonassignable payloads. `T` must be trivially destructible.
+  The chosen construction, copy, or callback must be nonthrowing. A constructor
+  or callback must not reenter, move, or destroy its own endpoint.
 - `unavailable` means this attempt transferred nothing. An empty or full queue,
   a lost ticket race, an unfinished slot, or an epoch handoff can all produce
   this result. The caller chooses when to retry. A stalled producer at the

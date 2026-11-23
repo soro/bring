@@ -1,5 +1,7 @@
 #include "bring/queues/spmc/spmc_broadcast_queue.hpp"
 
+#include "../typed_copy_out.hpp"
+
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -537,15 +539,19 @@ TEST(SpmcConcurrent, RegistrationChurnWithNoPermanentReader)
     EXPECT_EQ(registered.load(), 1000);
 }
 
-#ifndef NDEBUG
-TEST(SpmcBorrowDeathTest, Reentry)
+TEST(SpmcCopyOut, PreservesAdjacentMember)
 {
-    auto [writer, subscriptions] = Queue::create();
+    auto [writer, subscriptions] = bring::SpmcBroadcastQueue<typed_copy_out::PaddedPayload, 8>::create();
     auto reader = subscriptions.try_subscribe();
     ASSERT_TRUE(reader);
-    ASSERT_TRUE(writer.try_write(1));
-    EXPECT_DEATH((void)reader->try_consume([&](const auto &) noexcept { reader->reset(); }), "active_");
-    EXPECT_DEATH((void)writer.produce_batch(1, [&](auto) noexcept { (void)writer.try_write(2); }), "active_");
+    typed_copy_out::preserves_adjacent_member(writer, *reader, true);
 }
-#endif
+
+TEST(SpmcCopyOut, BorrowsNonassignablePayload)
+{
+    auto [writer, subscriptions] = bring::SpmcBroadcastQueue<typed_copy_out::NonAssignable, 8>::create();
+    auto reader = subscriptions.try_subscribe();
+    ASSERT_TRUE(reader);
+    typed_copy_out::borrows_nonassignable_payload(writer, *reader, true);
+}
 } // namespace

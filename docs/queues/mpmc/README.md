@@ -164,3 +164,9 @@ of its handle. A failed `try_push` returns the offered value in the error so
 the worker can retry. The successful claim-to-completion interval runs no user
 code. This module requires 64-bit atomic operations.
 [Rust implementation](../../../rust/src/queues/mpmc.rs)
+
+## Mojo
+
+`RotatingMaskedMpmcQueue` creates one move-only endpoint for each configured
+producer and consumer. Its factory and read callback must complete normally
+once the endpoint claims a ticket. [Mojo work-sharing API](../../../mojo/README.md#share-work-among-consumers)

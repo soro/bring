@@ -49,6 +49,7 @@ endpoint can exhaust available data/space and keep returning false.
 | `writer.try_write(value)` | Copies one item with `memcpy`; false when full. |
 | `writer.write_batch(span<const T>)` | Copies an accepted prefix; returns its length. |
 | `writer.produce_batch(max_count, callback)` | Gives a writable span to a nonthrowing callback, then publishes it. The callback initializes every element. |
+| `writer.produce_up_to(max_count, callback)` | Offers a contiguous span. The callback initializes a prefix and returns its length. The writer publishes that prefix and returns the count. |
 | `reader.try_read(value)` | Copies one live item into an existing object; false when empty. |
 | `reader.try_consume(callback)` | Borrows one const item for a nonthrowing callback. |
 | `reader.consume_batch(max_count, callback)` | Borrows a contiguous const span; returns its length. |
@@ -74,7 +75,12 @@ All payloads must be unqualified, non-array object types with trivial destructor
 writes additionally require a trivial copy constructor and trivial copyability;
 trivial copyability alone admits assignment-only types whose lifetimes cannot be
 started this way. `produce_batch` requires trivial default construction and starts
-element lifetimes by default-initialization without zero-filling. Read-copy only
+element lifetimes by default-initialization without zero-filling. The same
+requirements apply to `produce_up_to`. Use it for a source such as a packet
+receive burst that can return fewer descriptors than requested. If the callback
+returns zero or a count larger than the offered span, the writer publishes
+nothing and returns zero. The callback is skipped when no space is offered.
+Read-copy only
 copies into an already live object. Copy source and destination must not overlap.
 
 ## Layout and ordinary operations
@@ -215,8 +221,9 @@ small-counter rollover, construction of non-implicit-lifetime payloads, and
 64/128-byte endpoint and array-base alignment, including contiguous odd-sized
 and over-aligned payloads. Layout tests verify the absence of inter-block padding. Debug tests
 also exercise overlap assertions. Threaded variants transfer across many ring and
-counter wraps. These tests and sanitizer checks exercise the implementation;
-formal verification remains separate work.
+counter wraps. The [SPSC proof guide](../../../proofs/README.md) explains the
+weak-memory model of banked publication, the unsigned availability test, and
+the remaining obligations for the C++ implementation.
 
 ## Rust
 
@@ -226,3 +233,19 @@ single values, or `try_consume` to borrow a value in place. A failed push
 returns its input. The banked Rust type reserves eight cache lines even for
 small geometries where fewer banks are active. The two-tier type reserves two.
 [Rust implementation](../../../rust/src/queues/spsc.rs)
+
+`writer.try_emplace(init)` invokes an initializer at the final slot address.
+For arrays, `bring::queues::init::array_from_fn` constructs each element there.
+For a partial batch, `writer.produce_up_to(max, |batch| { ... })` publishes
+the elements the callback added with `batch.push` or `batch.emplace`. A
+synchronous foreign writer can fill `batch.spare_capacity_mut()` and report
+the initialized prefix with `unsafe { batch.advance(count) }`. The callback's
+unwritten suffix remains available for the next write. A panic leaves the
+whole batch unpublished. [Batch API](../../../rust/src/queues/write_batch.rs)
+
+## Mojo
+
+The Mojo factories `BankedSpscQueue` and `TwoTierSpscQueue` share their
+placement, partial-batch and borrow APIs. Both reclaim whole segments and
+use wrapping unsigned cursors. The factory selects the publication policy
+at compile time. [Mojo usage](../../../mojo/README.md)

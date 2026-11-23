@@ -1,5 +1,6 @@
 #![cfg(feature = "loom")]
 
+use bring::queues::init::array_from_fn;
 use bring::queues::spsc::{BankedSpscQueue, TwoTierSpscQueue};
 use loom::thread;
 
@@ -13,6 +14,26 @@ macro_rules! model_contract {
     ($module:ident, $policy:ident) => {
         mod $module {
             use super::*;
+
+            #[test]
+            fn reader_cannot_observe_partial_emplacement() {
+                check(|| {
+                    let (mut writer, mut reader) = $policy::<[u8; 2], 2>::create();
+                    let producer = thread::spawn(move || {
+                        assert!(writer.try_emplace(array_from_fn(|i| {
+                            if i == 1 {
+                                thread::yield_now();
+                            }
+                            10 + i as u8
+                        })));
+                    });
+                    let first = reader.try_pop();
+                    producer.join().unwrap();
+                    assert_eq!(first.or_else(|| reader.try_pop()), Some([10, 11]));
+                    assert_eq!(reader.try_pop(), None);
+                });
+            }
+
             #[test]
             fn payload_visibility_through_wrap_and_delayed_reclamation() {
                 check(|| {

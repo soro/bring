@@ -115,3 +115,10 @@ earlier payloads. Fill the complete slice. `try_consume` lends the reader a
 slice until its callback returns. If a callback panics, the producer leaves the
 new record unpublished or the reader leaves the current record available.
 [Rust implementation](../../../rust/src/buffers/spsc.rs)
+
+## Mojo
+
+`RecordBankedSpscByteRing` computes segment addresses.
+`CachedRecordBankedSpscByteRing` retains the current addresses in each
+endpoint. Both expose scoped byte spans and use the same packed record format.
+[Mojo usage](../../../mojo/README.md)

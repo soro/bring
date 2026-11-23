@@ -1,13 +1,13 @@
 # bring
 
-Bring provides bounded queues and byte buffers in C++23 and Rust. Queues transfer
-fixed-size values. Byte buffers transfer variable-length records and let callers
-fill or borrow the payload in place.
+Bring provides bounded queues and byte buffers in C++23, Rust and Mojo.
+Queues transfer fixed-size values. Byte buffers transfer variable-length records
+and let callers fill or borrow the payload in place.
 
 | Use case | Fixed-size queues | Variable-length byte buffers |
 | --- | --- | --- |
 | One writer, one reader (SPSC) | [Banked and two-tier publication](docs/queues/spsc/README.md) | [Record banking with computed or cached segment addresses](docs/buffers/spsc/README.md) |
-| One writer, each subscriber receives every record (SPMC broadcast) | [Two-tier publication and segment pins](docs/queues/spmc/README.md) | [Size-weighted banking and inline headers](docs/buffers/spmc/README.md) |
+| One writer, each subscriber receives every record (SPMC broadcast) | [`SpmcBroadcastQueue`](docs/queues/spmc/README.md) | [Size-weighted banking and inline headers](docs/buffers/spmc/README.md) |
 | Multiple producers, each item goes to one consumer (MPMC work sharing) | [Automatic ticket rotation](docs/queues/mpmc/README.md) or [caller-scheduled reset](docs/queues/mpmc/masked.md) | |
 
 In the broadcast byte buffers, `SizeWeightedSpmcByteRing` packs frames tightly.
@@ -20,9 +20,11 @@ successful instruction count plus one. [Benchmark results](https://github.com/so
 
 ## Layout
 
-The C++ headers in [cpp/include/bring](cpp/include/bring/) and the Rust modules in
-[rust/src](rust/src/) follow the use cases in the table. Each language has its own
-correctness tests. The [design guides](docs/) describe the shared protocols.
+The [C++ headers](cpp/include/bring/), [Rust crate](rust/src/) and
+[Mojo package](mojo/bring/) group implementations by use case. Each language
+has its own correctness tests. The [design guides](docs/) describe the shared protocols.
+The [SPSC proofs](proofs/README.md) model banked publication and segment
+reclamation under release/acquire memory ordering.
 
 ## C++
 
@@ -51,10 +53,18 @@ if (writer.try_write(42)) {
 ## Benchmarks
 
 The independent `bring-bench` project contains the workloads, external adapters,
-instruction-count probes, padding calibrator and published measurements for both
-languages. Its `deps/bring` submodule selects the library revision. A normal
+instruction-count probes, padding calibrator and published measurements for
+C++ and Rust. Its `deps/bring` submodule selects the library revision. A normal
 Bring build only needs the library and, when enabled, its correctness tests.
 [Benchmark repository](https://github.com/soro/bring-benchmarks)
+
+## Mojo
+
+Use Mojo 1.2.0 and add `mojo/` to the import path. All nine active designs
+are available. Move a writer or reader to its worker, copy a subscription handle
+to admit broadcast readers, or distribute a fixed set of MPMC endpoints.
+Typed writers accept an in-place factory. Byte writers lend the final payload
+to a fill callback. [Mojo API and examples](mojo/README.md)
 
 ## Reproducing earlier experiments
 

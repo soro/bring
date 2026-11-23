@@ -1,13 +1,13 @@
 #![cfg(not(feature = "loom"))]
 
-use bring::queues::spmc::SpmcQueue;
+use bring::queues::spmc::SpmcBroadcastQueue;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc;
 use std::thread;
 
 #[test]
 fn joins_at_live_tail_even_when_it_is_exactly_at_a_segment_boundary() {
-    let (mut w, joins) = SpmcQueue::<usize, 8, 2, 2>::create();
+    let (mut w, joins) = SpmcBroadcastQueue::<usize, 8, 2, 2>::create();
     let mut first = joins.try_subscribe().unwrap();
     assert_eq!(w.write_batch(&[0, 1, 2, 3, 4]), 4);
     let mut late = joins.try_subscribe().unwrap();
@@ -25,7 +25,7 @@ fn joins_at_live_tail_even_when_it_is_exactly_at_a_segment_boundary() {
 
 #[test]
 fn bounded_batches_backpressure_and_reader_outlives_writer() {
-    let (mut w, joins) = SpmcQueue::<u32, 8>::create();
+    let (mut w, joins) = SpmcBroadcastQueue::<u32, 8>::create();
     let mut fast = joins.try_subscribe().unwrap();
     let slow = joins.try_subscribe().unwrap();
     for n in (0..8).step_by(2) {
@@ -45,7 +45,7 @@ fn bounded_batches_backpressure_and_reader_outlives_writer() {
 
 #[test]
 fn panic_during_borrow_keeps_the_slot_and_releases_nothing() {
-    let (mut w, joins) = SpmcQueue::<usize, 2>::create();
+    let (mut w, joins) = SpmcBroadcastQueue::<usize, 2>::create();
     let mut r = joins.try_subscribe().unwrap();
     w.try_push(11).unwrap();
     w.try_push(12).unwrap();
@@ -65,7 +65,7 @@ fn panic_during_borrow_keeps_the_slot_and_releases_nothing() {
 
 #[test]
 fn callback_prevents_reuse_until_its_segment_is_released() {
-    let (mut w, joins) = SpmcQueue::<[u64; 8], 2>::create();
+    let (mut w, joins) = SpmcBroadcastQueue::<[u64; 8], 2>::create();
     let mut r = joins.try_subscribe().unwrap();
     w.try_push([1; 8]).unwrap();
     let (pinned_tx, pinned_rx) = mpsc::channel();
@@ -89,7 +89,7 @@ fn callback_prevents_reuse_until_its_segment_is_released() {
 #[test]
 fn concurrent_late_joins_receive_complete_consecutive_suffixes() {
     const TOTAL: usize = if cfg!(miri) { 64 } else { 40_000 };
-    let (mut writer, joins) = SpmcQueue::<[usize; 2], 32, 4, 4>::create();
+    let (mut writer, joins) = SpmcBroadcastQueue::<[usize; 2], 32, 4, 4>::create();
     let mut steady = joins.try_subscribe().unwrap();
     // Start one subscriber before the producer, and let it join repeatedly
     // throughout the run. Stop each wait at the known final record.

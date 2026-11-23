@@ -135,3 +135,9 @@ handle from `create()`. Each reader can borrow the same record in place with
 `try_consume`. The callback lifetime and segment pin keep its bytes valid until
 the callback returns. The writer accepts a byte slice or a fill callback.
 [Rust implementation](../../../rust/src/buffers/spmc/mod.rs)
+
+## Mojo
+
+`SizeWeightedSpmcByteRing` and `InlineHeaderSpmcByteRing` share an admission
+protocol and lend the record payload through scoped callbacks. Choose either
+format at construction. [Mojo broadcast API](../../../mojo/README.md#broadcast-to-subscribers)

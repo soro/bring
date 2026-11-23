@@ -6,6 +6,8 @@
 //! callback returns. The producer reloads this cursor only when it runs out
 //! of reusable slots.
 
+use super::WriteBatch;
+use super::init::InPlaceInit;
 use std::cell::UnsafeCell;
 use std::marker::PhantomData;
 use std::mem::MaybeUninit;
@@ -187,7 +189,12 @@ impl<T, const N: usize, P: Publication> Shared<T, N, P> {
     // These accessors are private. The endpoints below supply only ranges
     // wholly inside their current writable or published prefix.
     #[inline]
-    unsafe fn write_range(&self, index: usize, count: usize, write: impl FnOnce(*mut T)) {
+    unsafe fn write_range<R>(
+        &self,
+        index: usize,
+        count: usize,
+        write: impl FnOnce(*mut T) -> R,
+    ) -> R {
         debug_assert!(count <= N - index);
         #[cfg(feature = "loom")]
         let _access: Vec<_> = self.accesses[index..index + count]
@@ -197,7 +204,7 @@ impl<T, const N: usize, P: Publication> Shared<T, N, P> {
         // SAFETY: the caller has exclusive access to this range. Derive the
         // pointer from the entire array; both wrappers have T's stride.
         let cells = self.slots.0.as_ptr();
-        write(unsafe { UnsafeCell::raw_get(cells.add(index)).cast::<T>() });
+        write(unsafe { UnsafeCell::raw_get(cells.add(index)).cast::<T>() })
     }
 
     #[inline]
@@ -350,6 +357,23 @@ impl<T: Copy, const N: usize, const S: usize, const B: usize, P: Publication>
         true
     }
 
+    /// Construct one item directly in its final slot. A full queue skips the
+    /// initializer. A panic during construction leaves the slot unpublished.
+    #[inline]
+    pub fn try_emplace(&mut self, init: InPlaceInit<T, impl FnOnce(*mut T)>) -> bool {
+        if !self.prepare() {
+            return false;
+        }
+        // SAFETY: prepare granted this writer exclusive access. The initializer
+        // guarantees that normal return leaves a valid T in the destination.
+        unsafe {
+            self.state
+                .write_range(self.pos & (N - 1), 1, |dst| init.write_to(dst));
+        }
+        self.commit(1);
+        true
+    }
+
     /// Copies the largest accepted contiguous prefix; stops at the physical ring end.
     #[inline]
     pub fn push_slice(&mut self, values: &[T]) -> usize {
@@ -384,6 +408,31 @@ impl<T: Copy, const N: usize, const S: usize, const B: usize, P: Publication>
             self.commit(count);
         }
         count
+    }
+
+    /// Lend up to `requested` writable slots, stopping at the physical ring end.
+    /// Publish and return the number initialized through the batch on normal return.
+    /// If no slots are available the callback is skipped. A panic publishes nothing.
+    #[inline]
+    pub fn produce_up_to(
+        &mut self,
+        requested: usize,
+        fill: impl FnOnce(&mut WriteBatch<'_, T>),
+    ) -> usize {
+        let count = self.batch_size(requested);
+        if count == 0 {
+            return 0;
+        }
+        // SAFETY: batch_size bounds the offer by reusable space and the physical end.
+        let initialized = unsafe {
+            self.state.write_range(self.pos & (N - 1), count, |dst| {
+                WriteBatch::fill(dst, count, fill)
+            })
+        };
+        if initialized != 0 {
+            self.commit(initialized);
+        }
+        initialized
     }
 }
 

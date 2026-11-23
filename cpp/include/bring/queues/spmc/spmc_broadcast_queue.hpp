@@ -1,5 +1,6 @@
 #pragma once
 
+#include "bring/detail/batch_fill.hpp"
 #include "bring/detail/endpoint_access.hpp"
 #include "bring/queues/queue_options.hpp"
 
@@ -23,7 +24,7 @@ namespace bring::detail
 {
 
 template <typename T, std::size_t Capacity, QueueOptions Geometry, std::unsigned_integral Counter = std::size_t>
-class BasicSpmcQueue
+class BasicSpmcBroadcastQueue
 {
     static constexpr std::size_t reclamation_segments = Geometry.reclamation_segments;
     static constexpr std::size_t publication_block = Geometry.publication_block;
@@ -131,11 +132,11 @@ class BasicSpmcQueue
     static constexpr std::size_t reader_segment_size = segment_size;
     static constexpr std::size_t publication_block_size = publication_block;
     static constexpr std::size_t control_storage_bytes = (reclamation_segments + 3) * cache_line_size;
-    BasicSpmcQueue() = delete;
+    BasicSpmcBroadcastQueue() = delete;
 
     class alignas(cache_line_size) Writer
     {
-        friend class BasicSpmcQueue;
+        friend class BasicSpmcBroadcastQueue;
         [[no_unique_address]] EndpointAccess access_;
         std::shared_ptr<State> owner_;
         T *payload_;
@@ -231,20 +232,35 @@ class BasicSpmcQueue
             requires(std::is_trivially_default_constructible_v<T> && std::is_nothrow_invocable_v<F, std::span<T>>)
         [[nodiscard]] std::size_t produce_batch(std::size_t requested, F &&fill) noexcept
         {
+            return produce_up_to(requested,
+                                 [&](std::span<T> slots) noexcept
+                                 {
+                                     std::invoke(std::forward<F>(fill), std::span{slots});
+                                     return slots.size();
+                                 });
+        }
+
+        // The callback borrows contiguous writable slots and returns the initialized
+        // prefix length. Zero or an out-of-range count publishes nothing.
+        template <CountedBatchFill<T> F>
+            requires std::is_trivially_default_constructible_v<T>
+        [[nodiscard]] std::size_t produce_up_to(std::size_t requested, F &&fill) noexcept
+        {
             assert(owner_);
             EndpointAccess::Guard guard(access_);
-            const auto count = writable_batch(requested);
-            if (count != 0)
-            {
-                const auto begin = pos_;
-                auto &state = *owner_;
-                auto *values = this->slot(begin);
-                for (std::size_t i = 0; i < count; ++i)
-                    ::new (static_cast<void *>(values + i)) T;
-                std::invoke(std::forward<F>(fill), std::span<T>{values, count});
-                commit(state, begin, count);
-            }
-            return count;
+            const auto offered = writable_batch(requested);
+            if (offered == 0)
+                return 0;
+
+            const auto begin = pos_;
+            auto &state = *owner_;
+            auto *values = slot(begin);
+            for (std::size_t i = 0; i < offered; ++i)
+                ::new (static_cast<void *>(values + i)) T;
+            const auto written = fill_prefix(std::span<T>{values, offered}, std::forward<F>(fill));
+            if (written != 0)
+                commit(state, begin, written);
+            return written;
         }
     };
 
@@ -375,7 +391,7 @@ class BasicSpmcQueue
     // outlive both. It never owns a reader pin itself.
     class Subscriptions
     {
-        friend class BasicSpmcQueue;
+        friend class BasicSpmcBroadcastQueue;
         std::shared_ptr<State> owner_;
         explicit Subscriptions(std::shared_ptr<State> owner) noexcept : owner_(std::move(owner)) {}
 
@@ -440,8 +456,8 @@ namespace bring
 // One thread per endpoint; concurrent calls through Subscriptions are allowed.
 // All try operations are bounded and may need a caller-controlled retry.
 // Callback references/spans expire on return. Do not reenter, move, reset, or
-// destroy the endpoint from its callback. See docs/spmc_queue.md for the proof.
+// destroy the endpoint from its callback. See docs/queues/spmc/README.md for the admission and reclamation invariants.
 template <typename T, std::size_t Capacity, QueueOptions Options = {}>
-using SpmcQueue = detail::BasicSpmcQueue<T, Capacity, detail::resolve_queue_options<Capacity, Options, 8>()>;
+using SpmcBroadcastQueue = detail::BasicSpmcBroadcastQueue<T, Capacity, detail::resolve_queue_options<Capacity, Options, 8>()>;
 
 } // namespace bring

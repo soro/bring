@@ -1,5 +1,5 @@
 #![cfg(feature = "loom")]
-use bring::queues::spmc::SpmcQueue;
+use bring::queues::spmc::SpmcBroadcastQueue;
 use loom::{model::Builder, thread};
 
 #[test]
@@ -7,7 +7,7 @@ fn protected_handoff_orders_payload_reuse() {
     let mut model = Builder::new();
     model.preemption_bound = Some(2);
     model.check(|| {
-        let (mut w, joins) = SpmcQueue::<(usize, usize), 2>::create();
+        let (mut w, joins) = SpmcBroadcastQueue::<(usize, usize), 2>::create();
         let mut r = joins.try_subscribe().unwrap();
         w.try_push((0, !0)).unwrap();
         let worker = thread::spawn(move || {
@@ -31,7 +31,7 @@ fn join_racing_reuse_has_a_consistent_suffix() {
     let mut model = Builder::new();
     model.preemption_bound = Some(2);
     model.check(|| {
-        let (mut w, joins) = SpmcQueue::<usize, 2>::create();
+        let (mut w, joins) = SpmcBroadcastQueue::<usize, 2>::create();
         w.try_push(0).unwrap();
         let worker = thread::spawn(move || {
             if let Some(mut r) = joins.try_subscribe()
@@ -54,7 +54,7 @@ fn writer_reuses_only_after_both_readers_handoff() {
     let mut model = Builder::new();
     model.preemption_bound = Some(2);
     model.check(|| {
-        let (mut w, joins) = SpmcQueue::<usize, 2>::create();
+        let (mut w, joins) = SpmcBroadcastQueue::<usize, 2>::create();
         let readers = [
             joins.try_subscribe().unwrap(),
             joins.try_subscribe().unwrap(),

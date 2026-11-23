@@ -1,0 +1,19 @@
+#!/bin/sh
+# Bound one Linux proof process, including its compiler or toplevel children.
+set -eu
+mib=${PROOF_AS_MIB:-2048}
+case "$mib" in
+    ''|0*|*[!0-9]*) echo "PROOF_AS_MIB must be a positive integer" >&2; exit 2 ;;
+esac
+if [ "${#mib}" -gt 7 ]; then
+    echo "PROOF_AS_MIB exceeds the supported range" >&2
+    exit 2
+fi
+bytes=$((mib * 1048576))
+
+# A directory lock also serializes independent make and interactive invocations
+# in this checkout. Acquire it before starting the per-command timer.
+exec 9< "$(dirname "$0")"
+flock -x 9
+exec timeout --kill-after=5s "${PROOF_TIMEOUT:-5m}" \
+    prlimit --as="$bytes:$bytes" -- "$@"

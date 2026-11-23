@@ -1,4 +1,4 @@
-#include "bring/queues/spmc/spmc_queue.hpp"
+#include "bring/queues/spmc/spmc_broadcast_queue.hpp"
 
 #include <array>
 #include <atomic>
@@ -12,10 +12,10 @@
 namespace
 {
 constexpr bring::QueueOptions test_geometry{.reclamation_segments = 4, .publication_block = 2};
-using Queue = bring::SpmcQueue<std::uint64_t, 16, test_geometry>;
+using Queue = bring::SpmcBroadcastQueue<std::uint64_t, 16, test_geometry>;
 
 template <typename T, std::size_t Capacity, bring::QueueOptions Options>
-using WrapQueue = bring::detail::BasicSpmcQueue<T, Capacity, Options, std::uint8_t>;
+using WrapQueue = bring::detail::BasicSpmcBroadcastQueue<T, Capacity, Options, std::uint8_t>;
 
 template <std::size_t Segments, std::size_t Block>
 using WrapGeometry = WrapQueue<std::uint64_t, 16, bring::QueueOptions{.reclamation_segments = Segments, .publication_block = Block}>;
@@ -183,6 +183,69 @@ TYPED_TEST(Spmc, CopyBatchAndMovesReleaseExactlyOnePin)
         ASSERT_TRUE(writer.try_write(i));
 }
 
+TEST(SpmcBatch, SubscribersSeeOnlyCommittedPrefixAtSegmentTransition)
+{
+    auto [writer, subscriptions] = Queue::create();
+    auto first = subscriptions.try_subscribe();
+    ASSERT_TRUE(first);
+    ASSERT_EQ(writer.produce_up_to(16,
+                                   [](auto slots) noexcept
+                                   {
+                                       EXPECT_EQ(slots.size(), 4);
+                                       slots[0] = 10;
+                                       slots[1] = 11;
+                                       return 2;
+                                   }),
+              2);
+
+    auto second = subscriptions.try_subscribe();
+    ASSERT_TRUE(second);
+    std::uint64_t value;
+    for (const auto expected : {10u, 11u})
+    {
+        ASSERT_TRUE(first->try_read(value));
+        EXPECT_EQ(value, expected);
+    }
+    ASSERT_FALSE(second->try_read(value));
+    ASSERT_FALSE(first->try_read(value));
+    ASSERT_EQ(writer.produce_up_to(16,
+                                   [](auto slots) noexcept
+                                   {
+                                       EXPECT_EQ(slots.size(), 2);
+                                       std::ranges::fill(slots, 12);
+                                       return slots.size();
+                                   }),
+              2);
+
+    // Preparation can open the next segment even when the callback returns zero.
+    EXPECT_EQ(writer.produce_up_to(16,
+                                   [](auto slots) noexcept
+                                   {
+                                       slots[0] = 99;
+                                       return 0;
+                                   }),
+              0);
+    EXPECT_EQ(writer.produce_up_to(16, [](auto slots) noexcept { return slots.size() + 1; }), 0);
+    auto late = subscriptions.try_subscribe();
+    ASSERT_TRUE(late);
+    ASSERT_FALSE(late->try_read(value));
+    for (auto *reader : {&*first, &*second})
+    {
+        for (int i = 0; i < 2; ++i)
+        {
+            ASSERT_TRUE(reader->try_read(value));
+            EXPECT_EQ(value, 12);
+        }
+        EXPECT_FALSE(reader->try_read(value));
+    }
+    ASSERT_TRUE(writer.try_write(13));
+    for (auto *reader : {&*first, &*second, &*late})
+    {
+        ASSERT_TRUE(reader->try_read(value));
+        EXPECT_EQ(value, 13);
+    }
+}
+
 TEST(SpmcLifetime, ReaderOutlivesWriterAndRegistrationHandle)
 {
     auto reader = []
@@ -207,7 +270,7 @@ struct alignas(128) Constructed
 };
 TEST(SpmcLifetime, NonDefaultNonCopyableOveralignedPayload)
 {
-    auto [writer, subscriptions] = bring::SpmcQueue<Constructed, 16>::create();
+    auto [writer, subscriptions] = bring::SpmcBroadcastQueue<Constructed, 16>::create();
     auto reader = subscriptions.try_subscribe();
     ASSERT_TRUE(reader);
     for (std::uint64_t i = 0; i < 512; ++i)
@@ -270,7 +333,7 @@ struct CountedConstruction
 };
 TEST(SpmcSafety, FailedWriteDoesNotConstructOrCallFill)
 {
-    using Q = bring::SpmcQueue<CountedConstruction, 16>;
+    using Q = bring::SpmcBroadcastQueue<CountedConstruction, 16>;
     auto [writer, subscriptions] = Q::create();
     auto reader = subscriptions.try_subscribe();
     ASSERT_TRUE(reader);
@@ -306,7 +369,7 @@ struct PausedConstruction
 };
 TEST(SpmcSafety, RegistrationInOpenedButUnpublishedSegment)
 {
-    using Q = bring::SpmcQueue<PausedConstruction, 16, test_geometry>;
+    using Q = bring::SpmcBroadcastQueue<PausedConstruction, 16, test_geometry>;
     auto [writer, subscriptions] = Q::create();
     for (std::size_t i = 0; i < Q::reader_segment_size; ++i)
         ASSERT_TRUE(writer.try_emplace(i, nullptr, nullptr));
@@ -421,7 +484,7 @@ TEST(SpmcConcurrent, TwoSingleItemSegments)
 }
 TEST(SpmcConcurrent, LargerSegments)
 {
-    concurrent_broadcast<bring::SpmcQueue<Payload, 1024>>();
+    concurrent_broadcast<bring::SpmcBroadcastQueue<Payload, 1024>>();
 }
 
 TEST(SpmcConcurrent, RegistrationChurnWithNoPermanentReader)

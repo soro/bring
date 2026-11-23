@@ -4,7 +4,7 @@
 #include "bring/buffers/spsc/record_banked_spsc_byte_ring.hpp"
 #include "bring/queues/mpmc/masked_mpmc_queue.hpp"
 #include "bring/queues/mpmc/rotating_masked_mpmc_queue.hpp"
-#include "bring/queues/spmc/spmc_queue.hpp"
+#include "bring/queues/spmc/spmc_broadcast_queue.hpp"
 #include "bring/queues/spsc/spsc_queue.hpp"
 
 #include <cstddef>
@@ -81,7 +81,7 @@ int main()
     check_work_queue<bring::MaskedMpmcQueue<Payload, 4, 2, 2>>();
     check_work_queue<bring::RotatingMaskedMpmcQueue<Payload, 4, 2, 2>>();
     {
-        auto [writer, subscriptions] = bring::SpmcQueue<Payload, 2>::create();
+        auto [writer, subscriptions] = bring::SpmcBroadcastQueue<Payload, 2>::create();
         auto reader = subscriptions.try_subscribe();
         require(reader.has_value());
         check_two_slot_queue(writer, *reader);

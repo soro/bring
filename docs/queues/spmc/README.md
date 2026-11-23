@@ -1,7 +1,8 @@
 # SPMC broadcast queue
 
-`bring::SpmcQueue` is a bounded single-producer broadcast queue. Each subscriber
-receives every item in its subscribed suffix. The queue combines segment pins,
+`SpmcBroadcastQueue` is a bounded queue with one producer. Each subscriber
+receives every item published from its registration point until it leaves.
+The queue combines segment pins,
 two publication cursors, and an admission protocol that lets new readers join a
 running producer. Git commit `93763ed` preserves the earlier fixed-size
 experiments and the initial proposal in `docs/segmented_spmc_broadcast_queue.md`.
@@ -9,9 +10,9 @@ experiments and the initial proposal in `docs/segmented_spmc_broadcast_queue.md`
 ## API and storage
 
 ```cpp
-#include <bring/queues/spmc/spmc_queue.hpp>
+#include <bring/queues/spmc/spmc_broadcast_queue.hpp>
 
-auto [writer, subscriptions] = bring::SpmcQueue<int, 16384>::create();
+auto [writer, subscriptions] = bring::SpmcBroadcastQueue<int, 16384>::create();
 auto reader = subscriptions.try_subscribe();
 if (reader && writer.try_emplace(42)) {
     reader->try_consume([](const int& value) noexcept {
@@ -22,7 +23,7 @@ if (reader && writer.try_emplace(42)) {
 
 The optional third template argument accepts the same named fields as the
 [SPSC queue](../spsc/README.md#api-and-ownership). For example,
-`SpmcQueue<int, 16384, {.reclamation_segments = 2}>` uses two reclamation
+`SpmcBroadcastQueue<int, 16384, {.reclamation_segments = 2}>` uses two reclamation
 segments. The default count is four, or two for a two-slot queue. The default
 publication block contains eight items or one segment, whichever is smaller.
 The number of subscribers is determined at runtime.
@@ -40,14 +41,20 @@ contains a retry loop, pause, yield, sleep, mutex, or wait for another thread.
 This is a bound on the queue's protocol, not a claim that arbitrary user callbacks
 or the platform's shared-ownership machinery have a hard real-time bound.
 
-The writer provides `try_emplace`, `try_write`, `write_batch`, and `produce_batch`.
+The writer provides `try_emplace`, `try_write`, `write_batch`, `produce_batch`, and `produce_up_to`.
 The reader provides `try_consume`, `try_read`, `consume_batch`, and `reset`.
 Batches accept a contiguous prefix ending no later than the next reclamation
 segment boundary. Single-item construction from arguments avoids an intermediate
 payload and performs no construction on a failed write.
 
-Callbacks must be nonthrowing, initialize every offered producer element, and
-neither reenter nor move/reset/destroy their endpoint. Borrowed references and
+With `produce_batch`, the callback initializes the entire offered span. With
+`produce_up_to`, it initializes a prefix and returns its length. All subscribed
+readers see only that prefix. The writer returns zero and publishes nothing if
+the callback reports zero or more than the offered count. Both methods skip the
+callback when no space is available.
+
+Callbacks must be nonthrowing and must neither reenter nor move/reset/destroy
+their endpoint. Borrowed references and
 spans expire on callback return; debug builds check overlapping operations.
 Consumers see `const T`. Copy buffers must not overlap the ring. Destruction or
 `reset()` unregisters a reader; a default-constructed, reset, or moved-from reader
@@ -58,8 +65,8 @@ does not publish an end-of-stream marker.
 Payloads must be trivially destructible. `try_emplace` accepts nonthrowing
 constructors, including non-default-constructible and non-copyable types. Copy
 publication requires a trivial copy constructor as well as trivial copyability;
-single-item copying also requires a nonthrowing copy constructor. `produce_batch`
-requires trivial default construction. The payload is one flat,
+single-item copying also requires a nonthrowing copy constructor. Both in-place
+batch methods require trivial default construction. The payload is one flat,
 cache-line-aligned `T[Capacity]` allocation, with no slot headers or padding.
 The allocation returns a typed array pointer; element lifetimes start on write.
 There is no `std::launder` or `std::start_lifetime_as` in the data path. This uses
@@ -257,9 +264,21 @@ multi-reader payload verification across eight-bit rollover. The GCC build uses
 
 ## Rust
 
-`bring::queues::spmc::SpmcQueue::<T, N>::create()` returns the sole writer
+`bring::queues::spmc::SpmcBroadcastQueue::<T, N>::create()` returns the sole writer
 and a clonable subscription handle. Call `try_subscribe` before publishing to
 receive the next item. A subscription attempt that races a transition can
 return `None`. Each reader has its own pin and can copy a value with `try_pop`
 or borrow it with `try_consume`. Dropping the reader releases its pin.
 [Rust implementation](../../../rust/src/queues/spmc.rs)
+
+Broadcast writers also accept a destination initializer with `try_emplace` and
+lend a contiguous part of the current segment with `produce_up_to`. Each
+successful batch publishes exactly the initialized prefix to subscribers.
+[Initializer](../../../rust/src/queues/init.rs) · [Batch API](../../../rust/src/queues/write_batch.rs)
+
+## Mojo
+
+`SpmcBroadcastQueue` returns one writer and a copyable subscription handle. Each
+successful subscription owns a segment pin. Moving the reader transfers the
+pin. Destruction releases it, or call `reader^.unsubscribe()` to release it
+at a specific point. [Mojo broadcast API](../../../mojo/README.md#broadcast-to-subscribers)

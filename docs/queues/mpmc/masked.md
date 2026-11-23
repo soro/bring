@@ -159,3 +159,9 @@ and bring its endpoints back together to call `try_reset_quiescent(&mut self)`.
 It verifies that the bundle holds all the endpoints of the same queue and
 that the queue is empty before it clears completion masks and cached ranges.
 [Rust implementation](../../../rust/src/queues/mpmc.rs)
+
+## Mojo
+
+`MaskedMpmcQueue` supports an explicit quiescent reset after all endpoints
+have been returned to their owner. The rotating variant uses the same scalar
+operations. [Mojo work-sharing API](../../../mojo/README.md#share-work-among-consumers)

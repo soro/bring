@@ -1,5 +1,6 @@
 #pragma once
 
+#include "bring/detail/batch_fill.hpp"
 #include "bring/detail/endpoint_access.hpp"
 #include "bring/queues/queue_options.hpp"
 
@@ -203,20 +204,35 @@ class BasicDualCursorSpscQueue
             requires(std::is_trivially_default_constructible_v<T> && std::is_nothrow_invocable_v<F, std::span<T>>)
         [[nodiscard]] std::size_t produce_batch(std::size_t requested, F &&fill) noexcept
         {
+            return produce_up_to(requested,
+                                 [&](std::span<T> slots) noexcept
+                                 {
+                                     std::invoke(std::forward<F>(fill), std::span{slots});
+                                     return slots.size();
+                                 });
+        }
+
+        // The callback borrows contiguous writable slots and returns the initialized
+        // prefix length. Zero or an out-of-range count publishes nothing.
+        template <CountedBatchFill<T> F>
+            requires std::is_trivially_default_constructible_v<T>
+        [[nodiscard]] std::size_t produce_up_to(std::size_t requested, F &&fill) noexcept
+        {
             assert(owner_);
             EndpointAccess::Guard guard(access_);
-            const auto count = writable_batch(requested);
-            if (count != 0)
-            {
-                const auto begin = pos_;
-                auto &state = *owner_;
-                auto *storage = static_cast<std::byte *>(state.storage(begin));
-                for (std::size_t i = 0; i < count; ++i)
-                    ::new (static_cast<void *>(storage + i * sizeof(T))) T;
-                std::invoke(std::forward<F>(fill), std::span<T>{state.values(begin), count});
-                commit(state, begin, count);
-            }
-            return count;
+            const auto offered = writable_batch(requested);
+            if (offered == 0)
+                return 0;
+
+            const auto begin = pos_;
+            auto &state = *owner_;
+            auto *storage = static_cast<std::byte *>(state.storage(begin));
+            for (std::size_t i = 0; i < offered; ++i)
+                ::new (static_cast<void *>(storage + i * sizeof(T))) T;
+            const auto written = fill_prefix(std::span<T>{state.values(begin), offered}, std::forward<F>(fill));
+            if (written != 0)
+                commit(state, begin, written);
+            return written;
         }
     };
 

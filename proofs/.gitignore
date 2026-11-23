@@ -1,0 +1,11 @@
+!/Makefile
+/.coqdeps
+/.coqdeps.tmp
+/.coqdeps.*.tmp
+/.lia.cache
+/.nia.cache
+/spsc/*.vo
+/spsc/*.vos
+/spsc/*.vok
+/spsc/*.glob
+/spsc/.*.aux

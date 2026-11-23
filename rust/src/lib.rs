@@ -41,10 +41,13 @@
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 pub mod queues {
+    pub mod init;
     #[cfg(target_has_atomic = "64")]
     pub mod mpmc;
     pub mod spmc;
     pub mod spsc;
+    mod write_batch;
+    pub use write_batch::WriteBatch;
 }
 
 pub mod buffers {

@@ -271,6 +271,53 @@ TYPED_TEST(SpscQueueTest, CallbackLifetimeAndPublication)
     ASSERT_TRUE(writer.try_write(16));
 }
 
+TYPED_TEST(SpscQueueTest, ShortFillsPublishOnlyTheReportedPrefixAcrossWraps)
+{
+    auto [writer, reader] = TypeParam::create();
+    auto unexpected_fill = [](auto) noexcept
+    {
+        ADD_FAILURE() << "called without writable slots";
+        return 0;
+    };
+    EXPECT_EQ(writer.produce_up_to(0, unexpected_fill), 0);
+    EXPECT_EQ(writer.produce_up_to(16,
+                                   [](auto slots) noexcept
+                                   {
+                                       slots[0] = 99;
+                                       return 0;
+                                   }),
+              0);
+    EXPECT_EQ(writer.produce_up_to(16, [](auto slots) noexcept { return slots.size() + 1; }), 0);
+    EXPECT_EQ(writer.produce_up_to(16, [](auto) noexcept { return -1; }), 0);
+    std::uint64_t value;
+    EXPECT_FALSE(reader.try_read(value));
+
+    for (std::uint64_t next = 0; next < 512;)
+    {
+        const auto count = writer.produce_up_to(16,
+                                                [&](auto slots) noexcept
+                                                {
+                                                    EXPECT_LE(slots.size(), TypeParam::capacity - next % TypeParam::capacity);
+                                                    const auto filled = std::min(slots.size(), 5uz);
+                                                    for (std::size_t i = 0; i < filled; ++i)
+                                                        slots[i] = next + i;
+                                                    EXPECT_FALSE(reader.try_read(value));
+                                                    return filled;
+                                                });
+        ASSERT_GT(count, 0);
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            ASSERT_TRUE(reader.try_read(value));
+            EXPECT_EQ(value, next++);
+        }
+        EXPECT_FALSE(reader.try_read(value));
+    }
+
+    for (std::size_t i = 0; i < TypeParam::capacity; ++i)
+        ASSERT_TRUE(writer.try_write(i));
+    EXPECT_EQ(writer.produce_up_to(16, unexpected_fill), 0);
+}
+
 TYPED_TEST(SpscQueueTest, MoveEndpointsWithBacklog)
 {
     auto first = TypeParam::create();

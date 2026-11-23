@@ -3,6 +3,9 @@
 //! Publishing every item to an exact cursor and completed blocks to a second cursor
 //! lets a reader consume a previously acquired prefix without polling after every item.
 
+use super::WriteBatch;
+use super::init::InPlaceInit;
+
 #[cfg(feature = "loom")]
 use loom::sync::{Arc, atomic::AtomicUsize};
 use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
@@ -82,10 +85,14 @@ impl<T, const N: usize> State<T, N> {
     }
 }
 
-/// Queue factory. N is a power-of-two capacity. S and B optionally set the number
+/// A single producer broadcasts each item to every current subscriber.
+///
+/// N is a power-of-two capacity. S and B optionally set the number
 /// of reclamation segments and publication block size (both powers of two).
 /// Zero selects up to four segments and up to eight items per block.
-pub struct SpmcQueue<T, const N: usize, const S: usize = 0, const B: usize = 0>(PhantomData<T>);
+pub struct SpmcBroadcastQueue<T, const N: usize, const S: usize = 0, const B: usize = 0>(
+    PhantomData<T>,
+);
 
 /// Producer endpoint. Move it to another thread to transfer exclusive ownership.
 #[repr(align(64))]
@@ -110,7 +117,7 @@ pub struct Reader<T, const N: usize, const S: usize = 0, const B: usize = 0> {
     segment_end: usize,
 }
 
-impl<T, const N: usize, const S: usize, const B: usize> SpmcQueue<T, N, S, B> {
+impl<T, const N: usize, const S: usize, const B: usize> SpmcBroadcastQueue<T, N, S, B> {
     const SEGMENTS: usize = if S != 0 {
         S
     } else if N < 4 {
@@ -137,7 +144,9 @@ impl<T, const N: usize, const S: usize, const B: usize> SpmcQueue<T, N, S, B> {
     }
 }
 
-impl<T: Copy + Send + Sync, const N: usize, const S: usize, const B: usize> SpmcQueue<T, N, S, B> {
+impl<T: Copy + Send + Sync, const N: usize, const S: usize, const B: usize>
+    SpmcBroadcastQueue<T, N, S, B>
+{
     pub fn create() -> (Writer<T, N, S, B>, Subscriptions<T, N, S, B>) {
         Self::create_at(0)
     }
@@ -180,25 +189,25 @@ impl<T: Copy + Send + Sync, const N: usize, const S: usize, const B: usize> Writ
         if self.pos != self.segment_end {
             return true;
         }
-        let next = SpmcQueue::<T, N, S, B>::segment_index(self.pos);
+        let next = SpmcBroadcastQueue::<T, N, S, B>::segment_index(self.pos);
         let dest = self.state.segment(next);
         if dest.pins.load(Acquire) != CLOSED {
             return false;
         }
-        let prev = next.wrapping_sub(1) & (SpmcQueue::<T, N, S, B>::SEGMENTS - 1);
+        let prev = next.wrapping_sub(1) & (SpmcBroadcastQueue::<T, N, S, B>::SEGMENTS - 1);
         self.state.segment(prev).pins.fetch_or(CLOSED, AcqRel);
         dest.begin.store(self.pos, Relaxed);
         dest.pins.store(0, Release);
         self.segment_end = self
             .segment_end
-            .wrapping_add(SpmcQueue::<T, N, S, B>::SEGMENT_SIZE);
+            .wrapping_add(SpmcBroadcastQueue::<T, N, S, B>::SEGMENT_SIZE);
         true
     }
 
     fn publish(&mut self, count: usize) {
         self.pos = self.pos.wrapping_add(count);
         self.state.tail.0.store(self.pos, Release);
-        let mask = SpmcQueue::<T, N, S, B>::BLOCK - 1;
+        let mask = SpmcBroadcastQueue::<T, N, S, B>::BLOCK - 1;
         if (self.pos & mask) < count {
             self.state.block_end.0.store(self.pos & !mask, Release);
         }
@@ -221,12 +230,37 @@ impl<T: Copy + Send + Sync, const N: usize, const S: usize, const B: usize> Writ
         Ok(())
     }
 
-    /// Publish a contiguous prefix of the input, stopping at the segment boundary.
-    pub fn write_batch(&mut self, values: &[T]) -> usize {
-        if values.is_empty() || !self.prepare_write() {
+    /// Construct one item directly in its final slot. A blocked writer skips
+    /// the initializer. A panic during construction leaves the slot unpublished.
+    #[inline]
+    pub fn try_emplace(&mut self, init: InPlaceInit<T, impl FnOnce(*mut T)>) -> bool {
+        if !self.prepare_write() {
+            return false;
+        }
+        {
+            #[cfg(feature = "loom")]
+            let _access = self.state.write_access(self.pos, 1);
+            // SAFETY: the slot is exclusively writable until the release below.
+            // The initializer completes the T before returning normally.
+            unsafe { init.write_to(self.state.slot(self.pos)) };
+        }
+        self.publish(1);
+        true
+    }
+
+    fn batch_size(&mut self, requested: usize) -> usize {
+        if requested == 0 || !self.prepare_write() {
             return 0;
         }
-        let count = values.len().min(self.segment_end.wrapping_sub(self.pos));
+        requested.min(self.segment_end.wrapping_sub(self.pos))
+    }
+
+    /// Publish a contiguous prefix of the input, stopping at the segment boundary.
+    pub fn write_batch(&mut self, values: &[T]) -> usize {
+        let count = self.batch_size(values.len());
+        if count == 0 {
+            return 0;
+        }
         {
             #[cfg(feature = "loom")]
             let _access = self.state.write_access(self.pos, count);
@@ -238,6 +272,31 @@ impl<T: Copy + Send + Sync, const N: usize, const S: usize, const B: usize> Writ
         }
         self.publish(count);
         count
+    }
+
+    /// Lend up to `requested` writable slots, stopping at the segment boundary.
+    /// Publish and return the number initialized through the batch on normal return.
+    /// If no slots are available the callback is skipped. A panic publishes nothing.
+    #[inline]
+    pub fn produce_up_to(
+        &mut self,
+        requested: usize,
+        fill: impl FnOnce(&mut WriteBatch<'_, T>),
+    ) -> usize {
+        let count = self.batch_size(requested);
+        if count == 0 {
+            return 0;
+        }
+        let initialized = {
+            #[cfg(feature = "loom")]
+            let _access = self.state.write_access(self.pos, count);
+            // SAFETY: the writer owns this unpublished prefix of the open segment.
+            unsafe { WriteBatch::fill(self.state.slot(self.pos), count, fill) }
+        };
+        if initialized != 0 {
+            self.publish(initialized);
+        }
+        initialized
     }
 }
 
@@ -281,14 +340,14 @@ impl<T: Copy + Send + Sync, const N: usize, const S: usize, const B: usize>
             let begin = segment.0.begin.load(Relaxed);
             let pos = state.tail.0.load(Acquire);
             debug_assert!(pos.wrapping_sub(begin) <= N);
-            let size = SpmcQueue::<T, N, S, B>::SEGMENT_SIZE;
+            let size = SpmcBroadcastQueue::<T, N, S, B>::SEGMENT_SIZE;
             let segment_end = if pos == begin {
                 // The producer opened this segment; its first write may still be in flight.
                 begin.wrapping_add(size)
             } else {
                 // Pin the segment of the last *published* item, even at an exact boundary.
                 let last = pos.wrapping_sub(1);
-                let target = SpmcQueue::<T, N, S, B>::segment_index(last);
+                let target = SpmcBroadcastQueue::<T, N, S, B>::segment_index(last);
                 if target != index {
                     state.transfer_pin(index, target);
                 }
@@ -318,11 +377,11 @@ impl<T: Copy + Send + Sync, const N: usize, const S: usize, const B: usize> Read
             };
             self.published = end;
         }
-        let size = SpmcQueue::<T, N, S, B>::SEGMENT_SIZE;
+        let size = SpmcBroadcastQueue::<T, N, S, B>::SEGMENT_SIZE;
         if self.pos == self.segment_end {
             self.state.transfer_pin(
-                SpmcQueue::<T, N, S, B>::segment_index(self.pos.wrapping_sub(1)),
-                SpmcQueue::<T, N, S, B>::segment_index(self.pos),
+                SpmcBroadcastQueue::<T, N, S, B>::segment_index(self.pos.wrapping_sub(1)),
+                SpmcBroadcastQueue::<T, N, S, B>::segment_index(self.pos),
             );
             self.segment_end = self.segment_end.wrapping_add(size);
         }
@@ -377,7 +436,8 @@ impl<T: Copy + Send + Sync, const N: usize, const S: usize, const B: usize> Read
 
 impl<T, const N: usize, const S: usize, const B: usize> Drop for Reader<T, N, S, B> {
     fn drop(&mut self) {
-        let index = SpmcQueue::<T, N, S, B>::segment_index(self.segment_end.wrapping_sub(1));
+        let index =
+            SpmcBroadcastQueue::<T, N, S, B>::segment_index(self.segment_end.wrapping_sub(1));
         self.state.segment(index).pins.fetch_sub(1, Release);
         self.state.registrations.0.fetch_sub(1, Relaxed);
     }
@@ -389,7 +449,7 @@ mod tests {
 
     #[test]
     fn published_and_pinned_positions_cross_usize_wrap() {
-        let (mut writer, joins) = SpmcQueue::<usize, 8, 2, 2>::create_at(usize::MAX - 7);
+        let (mut writer, joins) = SpmcBroadcastQueue::<usize, 8, 2, 2>::create_at(usize::MAX - 7);
         let mut steady = joins.try_subscribe().unwrap();
         for pos in 0..32 {
             let mut late = joins.try_subscribe().unwrap();
@@ -402,7 +462,7 @@ mod tests {
 
     #[test]
     fn joining_after_open_but_before_first_publication() {
-        let (mut writer, joins) = SpmcQueue::<usize, 4, 2>::create();
+        let (mut writer, joins) = SpmcBroadcastQueue::<usize, 4, 2>::create();
         assert_eq!(writer.write_batch(&[0, 1]), 2);
         assert!(writer.prepare_write());
         let mut late = joins.try_subscribe().unwrap();

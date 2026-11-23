@@ -19,7 +19,12 @@ endif
 all: $(OBJECTS)
 
 check: all
-	$(CHECKER) $(COQCHK) -silent -o $(LOADPATH) $(MODULES)
+	@report=$$($(CHECKER) $(COQCHK) -silent -o $(LOADPATH) $(MODULES) 2>&1); status=$$?; \
+	  printf '%s\n' "$$report"; \
+	  if [ "$$status" -ne 0 ]; then exit "$$status"; fi; \
+	  if ! printf '%s\n' "$$report" | grep -Fqx '* Axioms: <none>'; then \
+	    echo 'Expected coqchk to report an empty axiom list.' >&2; exit 1; \
+	  fi
 
 spsc/%.vo: spsc/%.v
 	$(CHECKER) $(COQC) $(LOADPATH) "$<"

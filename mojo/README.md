@@ -14,6 +14,10 @@ protocol. A writer or reader can move between workers while idle and keeps
 the storage alive. Its active callback borrows the endpoint until it returns.
 The caller chooses when to retry an unsuccessful operation.
 
+Mojo 1.2 treats underscored fields as internal by convention. Reconstructing
+an endpoint from those fields can give two writers the same slot. Obtain
+endpoints through the public factories and subscription handles.
+
 ## One producer and one consumer
 
 Use `.writer` and `.reader` locally, or call `endpoints^.split(run)` to
@@ -21,33 +25,61 @@ transfer both endpoints to a function that assigns them to workers.
 `BankedSpscQueue` publishes into a cache line selected by the item position.
 `TwoTierSpscQueue` publishes an exact position after every write and a coarse
 position when a write crosses a block boundary. A reader checks the coarse
-position first on refill. Both offer the same placement and batch operations.
+position first on refill. Both offer the same scalar and batch operations.
 
-## Construct values directly in the queue
+<a id="construct-values-directly-in-the-queue"></a>
+
+## Construct values after reserving a slot
 
 ```mojo
 from bring.queues import BankedSpscQueue, WriteBatch
+from std.collections import Span
 from std.testing import assert_equal, assert_true
 
 def main() raises:
-    var q = BankedSpscQueue[UInt64, 1024].create()
-    assert_true(q.writer.try_emplace(lambda () -> UInt64: 42))
+    var q = BankedSpscQueue[UInt64, capacity=1024].create()
+    def fill_slot(mut value: UInt64):
+        value = 42
+
+    var received: UInt64 = 0
+    def inspect[o: ImmOrigin](ref[o] value: UInt64) {mut received}:
+        received = value
+
+    assert_true(q.writer.try_fill_slot(fill_slot))
+    assert_true(q.reader.try_consume_ref(inspect))
+    assert_equal(received, 42)
 
     def fill[o: MutOrigin](mut batch: WriteBatch[UInt64, o]):
         _ = batch.push(43)
         _ = batch.try_emplace(lambda () -> UInt64: 44)
 
     assert_equal(q.writer.produce_up_to(32, fill), 2)
-    for expected in range(42, 45):
+    for expected in range(43, 45):
         assert_equal(q.reader.try_pop().value(), UInt64(expected))
+
+    var values: Array[UInt64, 3] = [45, 46, 47]
+    assert_equal(q.writer.write_batch(Span(values)), 3)
+    for expected in values:
+        assert_equal(q.reader.try_pop().value(), expected)
 ```
 
+`try_fill_slot` default-initializes a fresh payload after securing capacity.
+The non-raising callback receives a mutable reference to the actual slot. It
+can read the initial value and set fields using the slot's address. The writer
+publishes after the callback returns. A custom payload must declare
+`Defaultable` conformance and provide its non-raising default initializer to
+use this writer method. `try_consume_ref` lends an immutable reference to the
+published slot until its callback returns. Keep either reference and any
+pointer derived from it inside the callback. Failed operations skip the
+callback. All five typed queues offer both methods.
+
 `try_emplace` invokes its non-raising factory only when a slot is writable.
-The factory constructs the value at the address from which the reader will
-consume it. Use `try_push` for an existing value or `try_consume` to borrow
-the published item during a callback. Payloads must support trivial copying
-and destruction. For use across threads, choose values whose contents can be
-transferred safely. A pointer field still needs its own lifetime and
+The factory returns the value for that slot. For register-passed payloads,
+the constructor and the scalar `try_consume` callback can observe a different
+address from the slot. Use `try_push` for an existing value or `try_consume` to
+inspect the published item during a callback. Payloads must support trivial
+copying and destruction. For use across threads, choose values whose contents
+can be transferred safely. A pointer field still needs its own lifetime and
 synchronization protocol.
 
 `produce_up_to` offers at most the requested count and stops at the physical
@@ -58,6 +90,18 @@ up to `batch.remaining()` items. After the call has finished, use
 A zero prefix publishes nothing. An asynchronous device operation requires
 separate ownership of its in-flight memory.
 
+For an existing span of values, `writer.write_batch(values)` copies and
+publishes the contiguous prefix that fits. It returns the number of values
+accepted. Retry with `values[count:]` if the input extends past the physical
+ring end or the available space. An empty span or a full queue returns zero.
+
+Use `reader.consume_batch(maximum, callback)` to borrow several published
+values as one `ImmSpan`. The method returns the number consumed. It skips the
+callback when the queue is empty or the requested count is zero or negative.
+A batch can span multiple reclamation segments and stops at the physical end
+of the ring. The writer can reuse each completed segment after the callback
+returns.
+
 ## Fill a variable-length record
 
 ```mojo
@@ -66,7 +110,9 @@ from std.collections import ImmSpan, MutSpan
 from std.testing import assert_equal, assert_true
 
 def main() raises:
-    var ring = RecordBankedSpscByteRing[4096, 4].create()
+    var ring = RecordBankedSpscByteRing[
+        capacity=4096, segments=4, records_per_bank=8, banks=8
+    ].create()
     def fill(record: MutSpan[UInt8, _]):
         record.fill(7)
 
@@ -104,7 +150,7 @@ from bring.queues import SpmcBroadcastQueue
 from std.testing import assert_equal, assert_true
 
 def main() raises:
-    var q = SpmcBroadcastQueue[UInt64, 1024].create()
+    var q = SpmcBroadcastQueue[UInt64, capacity=1024].create()
     var first_join = q.subscriptions.try_subscribe()
     var first = first_join.take()
     assert_true(q.writer.try_push(10))
@@ -127,9 +173,10 @@ pin at a particular point, call `reader^.unsubscribe()`. This consumes the
 reader and unblocks reuse as soon as the other readers have left the segment.
 A reader kept inside an optional can also be released by assigning `None`.
 
-The typed queue uses exact and coarse publication plus the same in-place
-factory and partial-batch API as the typed SPSC queues. A broadcast batch
-ends at the current segment boundary so the pin covers the entire borrow.
+The typed queue uses exact and coarse publication and supports the same
+scalar slot callbacks and partial-batch writer as the typed SPSC queues.
+A broadcast batch ends at the current segment boundary so the pin covers
+the entire borrow.
 Readers can drain published items after the writer exits. An empty poll carries
 no end-of-stream signal. Broadcast readers can
 borrow the same item simultaneously, so the payload and anything reachable
@@ -158,7 +205,7 @@ from bring.queues import MaskedMpmcQueue, MpmcStatus
 from std.testing import assert_equal, assert_true
 
 def main() raises:
-    var q = MaskedMpmcQueue[UInt64, 1024, 2, 2].create()
+    var q = MaskedMpmcQueue[UInt64, capacity=1024, writers=2, readers=2].create()
     var writer = q.writers.pop()
     var reader = q.readers.pop()
     assert_true(writer.try_emplace(lambda () -> UInt64: 42) == MpmcStatus.SUCCESS)
@@ -169,8 +216,9 @@ def main() raises:
     assert_true(q.try_reset_quiescent())
 ```
 
-Move one endpoint to each worker. `try_push`, `try_emplace` and `try_consume`
-return `MpmcStatus`. `SUCCESS` completes the operation. `UNAVAILABLE` means
+Move one endpoint to each worker. `try_push`, `try_emplace`, `try_fill_slot`,
+`try_consume` and `try_consume_ref` return `MpmcStatus`. `SUCCESS` completes
+the operation. `UNAVAILABLE` means
 the required slot or epoch is not ready. `CONTENDED` asks the caller to retry
 after a lost race or an epoch handoff. A factory runs only after a successful
 claim and must be non-raising. A consume callback keeps its slot until return.
@@ -193,3 +241,7 @@ to the absolute compiler path if it is outside your `PATH`.
 
 The suite covers single-threaded protocol cases, workers running concurrently
 through POSIX threads, and compile-time rejection of invalid API use.
+
+## License
+
+The Mojo package shares Bring's [MIT or Apache-2.0 license](../LICENSE).

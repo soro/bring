@@ -162,6 +162,17 @@ class BasicSpscByteRing
             address_.metadata(*state_, physical).banks[bank].end.store(offset_, std::memory_order_release);
             return true;
         }
+
+        // Copy one complete record. Source bytes must stay readable and stable
+        // through the call and must not overlap the destination payload.
+        [[nodiscard]] bool try_write(std::span<const std::byte> bytes) noexcept
+        {
+            return try_write(bytes.size(), [bytes](std::span<std::byte> out) noexcept
+            {
+                if (!bytes.empty())
+                    std::memcpy(out.data(), bytes.data(), bytes.size());
+            });
+        }
     };
 
     class alignas(cache_line_size) Reader
@@ -248,12 +259,20 @@ class BasicSpscByteRing
 
 namespace bring
 {
+// Each segment rotates through bank_count publication banks, advancing every
+// records_per_bank records. Both settings must be powers of two.
+struct RecordBanking
+{
+    std::size_t records_per_bank = 8;
+    std::size_t bank_count = 8;
+};
+
 // Move-only endpoints, one thread per endpoint. Synchronize an idle handoff.
 // Keep spans inside their callbacks. Wait until the callback finishes before
 // using, moving, or destroying its endpoint.
-template <std::size_t CapacityBytes, std::size_t SegmentCount, std::size_t RecordsPerBank = 8, std::size_t BankCount = 8>
-using RecordBankedSpscByteRing = detail::BasicSpscByteRing<CapacityBytes, SegmentCount, RecordsPerBank, BankCount, false>;
+template <std::size_t CapacityBytes, std::size_t SegmentCount, RecordBanking Banking = {}>
+using RecordBankedSpscByteRing = detail::BasicSpscByteRing<CapacityBytes, SegmentCount, Banking.records_per_bank, Banking.bank_count, false>;
 
-template <std::size_t CapacityBytes, std::size_t SegmentCount, std::size_t RecordsPerBank = 8, std::size_t BankCount = 8>
-using CachedRecordBankedSpscByteRing = detail::BasicSpscByteRing<CapacityBytes, SegmentCount, RecordsPerBank, BankCount, true>;
+template <std::size_t CapacityBytes, std::size_t SegmentCount, RecordBanking Banking = {}>
+using CachedRecordBankedSpscByteRing = detail::BasicSpscByteRing<CapacityBytes, SegmentCount, Banking.records_per_bank, Banking.bank_count, true>;
 } // namespace bring

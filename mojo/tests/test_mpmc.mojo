@@ -7,14 +7,12 @@ from bring.queues.mpmc import MaskedMpmcQueue, MpmcStatus, RotatingMaskedMpmcQue
 
 struct _Payload(Copyable):
     var data: Array[UInt64, 64]
-    var constructed_at: Int
 
     def __init__(out self, value: UInt64):
         self.data = {fill = value}
-        self.constructed_at = Int(Pointer(to=self.data))
 
 
-def test_in_place() raises:
+def test_emplace_only_after_claim() raises:
     var queue = MaskedMpmcQueue[_Payload, 1, 1, 1].create()
     var calls = 0
 
@@ -22,18 +20,16 @@ def test_in_place() raises:
         calls += 1
         return _Payload(UInt64(calls))
 
-    var stored_in_place = False
+    var observed = UInt64(0)
 
     def check(payload: _Payload) {mut}:
-        stored_in_place = (
-            Int(Pointer(to=payload.data)) == payload.constructed_at and payload.data[63] == 1
-        )
+        observed = payload.data[63]
 
     assert_true(queue.writers[0].try_emplace(make) == MpmcStatus.SUCCESS)
     assert_true(queue.writers[0].try_emplace(make) == MpmcStatus.UNAVAILABLE)
     assert_equal(calls, 1)
     assert_true(queue.readers[0].try_consume(check) == MpmcStatus.SUCCESS)
-    assert_true(stored_in_place)
+    assert_equal(observed, 1)
     assert_true(queue.readers[0].try_consume(check) == MpmcStatus.UNAVAILABLE)
 
 
@@ -161,7 +157,7 @@ def test_rotation_waits_for_callbacks() raises:
 
 
 def main() raises:
-    test_in_place()
+    test_emplace_only_after_claim()
     test_unpublished_claim()
     test_final_ticket_and_reset()
     test_mixed_bundles()

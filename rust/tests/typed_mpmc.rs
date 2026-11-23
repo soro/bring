@@ -1,7 +1,7 @@
 #![cfg(target_has_atomic = "64")]
 
 use bring::queues::mpmc::{
-    Endpoints, MaskedMpmcQueue, RotatingMaskedMpmcQueue, TryPopError, TryPushError,
+    Endpoint, Endpoints, MaskedMpmcQueue, RotatingMaskedMpmcQueue, TryPopError, TryPushError,
 };
 use std::thread;
 use std::time::{Duration, Instant};
@@ -48,7 +48,7 @@ fn reset_requires_all_the_endpoints_of_one_empty_queue() {
 
 #[test]
 fn dormant_endpoints_cross_epochs_without_reusing_cached_permissions() {
-    let mut q = RotatingMaskedMpmcQueue::<u32, 4, 2, 2, 2, 1>::create();
+    let mut q: RotatingMaskedMpmcQueue<u32, 4, 2, 2, 2, 1> = Endpoints::create();
     q.writers[0].try_push(0).unwrap();
     assert_eq!(q.readers[0].try_pop(), Ok(0));
     for i in 1..129 {
@@ -71,13 +71,15 @@ fn dormant_endpoints_cross_epochs_without_reusing_cached_permissions() {
     assert_eq!(q.readers[0].try_pop(), Ok(129));
 }
 
-fn concurrent_delivery<const LAPS: u64, const ROTATING: bool>() {
-    let q = Endpoints::<(usize, usize), 8, 3, 2, 4, LAPS, ROTATING>::create();
+fn concurrent_delivery<const LAPS: u64, const ROTATING: bool>(
+    writers: [Endpoint<(usize, usize), 8, 4, LAPS, ROTATING, true>; 3],
+    readers: [Endpoint<(usize, usize), 8, 4, LAPS, ROTATING, false>; 2],
+) {
     let each = if cfg!(miri) { 16 } else { 4096 };
     let end = Instant::now() + Duration::from_secs(60);
     let result = thread::scope(|scope| {
         let mut receivers = Vec::new();
-        for mut reader in q.readers {
+        for mut reader in readers {
             receivers.push(scope.spawn(move || {
                 let mut received = Vec::new();
                 while received.len() < 3 * each / 2 {
@@ -93,7 +95,7 @@ fn concurrent_delivery<const LAPS: u64, const ROTATING: bool>() {
                 received
             }));
         }
-        for (producer, mut writer) in q.writers.into_iter().enumerate() {
+        for (producer, mut writer) in writers.into_iter().enumerate() {
             scope.spawn(move || {
                 for n in 0..each {
                     while let Err(error) = writer.try_push((producer, n)) {
@@ -127,10 +129,12 @@ fn concurrent_delivery<const LAPS: u64, const ROTATING: bool>() {
 
 #[test]
 fn work_is_shared_exactly_once_and_in_producer_order() {
-    concurrent_delivery::<0, false>();
+    let q = MaskedMpmcQueue::create();
+    concurrent_delivery(q.writers, q.readers);
 }
 
 #[test]
 fn short_epochs_rotate_under_concurrent_claims() {
-    concurrent_delivery::<1, true>();
+    let q = Endpoints::<_, 8, 3, 2, 4, 1>::create();
+    concurrent_delivery(q.writers, q.readers);
 }

@@ -46,10 +46,12 @@ Batches accept a contiguous prefix ending no later than the next reclamation
 segment boundary. Single-item construction from arguments avoids an intermediate
 payload and performs no construction on a failed write.
 
-`write_batch` copies the accepted prefix with `memcpy`. Supply a contiguous
-span of live, initialized `T` objects. Keep the source bytes readable and
-stable throughout the call, with storage disjoint from the ring. Base
-subobjects and members declared `[[no_unique_address]]` are excluded,
+`try_write` copy-constructs one item in its slot and requires trivial,
+nonthrowing copy construction. `write_batch` copies the accepted prefix with
+`memcpy` and requires both trivial copyability and trivial copy construction.
+Supply a contiguous span of live, initialized `T` objects. Keep the source
+bytes readable and stable throughout the call, with storage disjoint from the
+ring. Base subobjects and members declared `[[no_unique_address]]` are excluded,
 including when the span has one element.
 
 With `produce_batch`, the callback initializes the entire offered span. With
@@ -61,20 +63,28 @@ callback when no space is available.
 Callbacks must be nonthrowing. Keep borrowed references, pointers, and spans
 within the callback. Wait for a callback or payload constructor to return before
 using, moving, resetting, or destroying its endpoint.
-Consumers see `const T`. Destruction or `reset()` unregisters a reader.
-A default-constructed, reset, or moved-from reader
+Multiple subscribers can borrow the same `const T&` simultaneously.
+Synchronize any writes to shared state, including mutable members and shared
+objects reached through the payload.
+
+If `reader` is the optional returned by `try_subscribe()`, `reader.reset()`
+destroys the reader, releases its pin, and makes `if (reader)` false.
+`reader->reset()` unregisters the reader and leaves the optional engaged.
+A default-constructed, reset, or moved-from `Reader`
 can only be destroyed, reset, or assigned. Endpoints retain shared ownership, but
 ordinary data operations perform no reference-count updates. Writer destruction
 does not publish an end-of-stream marker.
 
 Payloads must be trivially destructible. `try_emplace` accepts nonthrowing
-constructors, including non-default-constructible and non-copyable types. Copy
-publication requires a trivial copy constructor as well as trivial copyability;
-single-item copying also requires a nonthrowing copy constructor. `try_read`
+constructors, including non-default-constructible and non-copyable types. `try_read`
 assigns into an existing object and requires trivial, nonthrowing copy
-assignment. Use `try_consume` for other payloads. Both in-place batch methods
-require trivial default construction. The payload is one flat,
-cache-line-aligned `T[Capacity]` allocation, with no slot headers or padding.
+assignment. If the destination is a union whose storage overlaps another
+member, use `try_consume` and copy the active member explicitly.
+`try_consume` also accepts nonassignable payloads. [Union copy requirements](../spsc/README.md#copying-payloads)
+
+Both in-place batch methods require trivial default construction. The payload
+is one flat, cache-line-aligned `T[Capacity]` allocation, with no slot headers
+or padding.
 The allocation returns a typed array pointer; element lifetimes start on write.
 There is no `std::launder` or `std::start_lifetime_as` in the data path. This uses
 the C++23 rules for implicit array creation by `operator new` and suitable returned

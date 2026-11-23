@@ -5,6 +5,7 @@
 
 use super::WriteBatch;
 use super::init::InPlaceInit;
+use crate::EndpointTypes;
 
 #[cfg(feature = "loom")]
 use loom::sync::{Arc, atomic::AtomicUsize};
@@ -87,12 +88,23 @@ impl<T, const N: usize> State<T, N> {
 
 /// A single producer broadcasts each item to every current subscriber.
 ///
-/// N is a power-of-two capacity. S and B optionally set the number
-/// of reclamation segments and publication block size (both powers of two).
-/// Zero selects up to four segments and up to eight items per block.
+/// - `T` is a `Copy + Send + Sync` payload. Subscribers can borrow the same item.
+/// - `N` counts slots. It must be a power of two from 2 through `usize::MAX / 2`.
+/// - `S` is the number of reclamation segments. Choose a power of two from
+///   2 through `N`, or zero (the default) for `min(4, N)`.
+/// - `B` is the publication block size in items. Choose a power of two that
+///   fits in one segment. Zero (the default) selects the smaller of eight
+///   and the segment size.
 pub struct SpmcBroadcastQueue<T, const N: usize, const S: usize = 0, const B: usize = 0>(
     PhantomData<T>,
 );
+
+impl<T, const N: usize, const S: usize, const B: usize> EndpointTypes
+    for SpmcBroadcastQueue<T, N, S, B>
+{
+    type Writer = Writer<T, N, S, B>;
+    type Reader = Reader<T, N, S, B>;
+}
 
 /// Producer endpoint. Move it to another thread to transfer exclusive ownership.
 #[repr(align(64))]

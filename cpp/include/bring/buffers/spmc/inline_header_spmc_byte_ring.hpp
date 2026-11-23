@@ -6,6 +6,7 @@
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -147,6 +148,17 @@ template <std::size_t CapacityBytes, std::size_t SegmentCount> class InlineHeade
             frames.header(pos_.word).store(static_cast<Word>(size + 1), std::memory_order_release);
             pos_.word = next_word;
             return true;
+        }
+
+        // Copy one complete record. Source bytes must stay readable and stable
+        // through the call and must not overlap the destination payload.
+        [[nodiscard]] bool try_write(std::span<const std::byte> bytes) noexcept
+        {
+            return try_write(bytes.size(), [bytes](std::span<std::byte> out) noexcept
+            {
+                if (!bytes.empty())
+                    std::memcpy(out.data(), bytes.data(), bytes.size());
+            });
         }
     };
 

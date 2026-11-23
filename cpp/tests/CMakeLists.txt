@@ -1,14 +1,19 @@
 include(FetchContent)
 find_package(Threads REQUIRED)
 
-find_package(GTest CONFIG QUIET)
-if(NOT GTest_FOUND)
+if(NOT TARGET GTest::gtest_main AND NOT TARGET gtest_main)
+  find_package(GTest CONFIG QUIET)
+endif()
+if(NOT TARGET GTest::gtest_main AND NOT TARGET gtest_main)
   FetchContent_Declare(
     googletest
     GIT_REPOSITORY https://github.com/google/googletest.git
     GIT_TAG v1.14.0)
 
-  set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
+  set(INSTALL_GTEST OFF)
+  if(NOT DEFINED gtest_force_shared_crt)
+    set(gtest_force_shared_crt ON)
+  endif()
   FetchContent_MakeAvailable(googletest)
 endif()
 
@@ -44,3 +49,14 @@ add_executable(test_header_smoke test_header_smoke.cpp)
 target_link_libraries(test_header_smoke PRIVATE bring::bring)
 bring_enable_warnings(test_header_smoke)
 add_test(NAME test_header_smoke COMMAND test_header_smoke)
+
+add_test(NAME test_cmake_package COMMAND "${CMAKE_COMMAND}"
+  "-Dbring_source=${CMAKE_CURRENT_SOURCE_DIR}/.."
+  "-Dbring_version=${PROJECT_VERSION}"
+  "-Dgtest_source=${googletest_SOURCE_DIR}"
+  "-Dgenerator=${CMAKE_GENERATOR}"
+  "-Dplatform=${CMAKE_GENERATOR_PLATFORM}"
+  "-Dtoolset=${CMAKE_GENERATOR_TOOLSET}"
+  "-Dcompiler=${CMAKE_CXX_COMPILER}"
+  "-Dtoolchain=${CMAKE_TOOLCHAIN_FILE}"
+  -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_package.cmake")

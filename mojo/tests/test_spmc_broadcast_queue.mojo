@@ -1,7 +1,25 @@
+from std.atomic import Atomic
 from std.collections import ImmSpan, Span
 from std.testing import assert_equal, assert_false, assert_true
 
+from bring._pins import SegmentPins
 from bring.queues import SpmcBroadcastQueue, WriteBatch
+
+
+def test_failed_join_returns_registration() raises:
+    comptime segments = 2
+    var pins = SegmentPins(segments)
+    # Stop a handoff after closing the predecessor and before opening its
+    # successor. Joining reserves an admission but cannot pin either segment.
+    pins.close(0)
+    var registrations = pins._word(segments)
+    assert_equal(pins.try_join(), -1)
+    assert_equal(Atomic[UInt64].load[ordering=.RELAXED](registrations), 0)
+    pins.open(1)
+    assert_equal(pins.try_join(), 1)
+    assert_equal(Atomic[UInt64].load[ordering=.RELAXED](registrations), 1)
+    pins.leave(1)
+    assert_equal(Atomic[UInt64].load[ordering=.RELAXED](registrations), 0)
 
 
 def test_late_join_and_drop() raises:
@@ -123,30 +141,26 @@ def test_unsigned_wrap_and_partial_batches() raises:
 
 struct _Payload(Copyable):
     var data: Array[UInt64, 24]
-    var built_at: Int
 
     def __init__(out self, n: UInt64):
         self.data = {fill = n}
-        self.built_at = Int(Pointer(to=self.data))
 
 
-def test_borrowed_emplacement() raises:
+def test_emplace_delivers_to_both_readers() raises:
     var q = SpmcBroadcastQueue[_Payload, 4, 2].create()
     var opt = q.subscriptions.try_subscribe()
     var r1 = opt.take()
     opt = q.subscriptions.try_subscribe()
     var r2 = opt.take()
     var calls = 0
-    var built = 0
-    var borrowed = 0
+    var observed = UInt64(0)
 
     def make() {mut} -> _Payload:
         calls += 1
         return _Payload(UInt64(calls))
 
     def inspect(item: _Payload) {mut}:
-        built = item.built_at
-        borrowed = Int(Pointer(to=item.data))
+        observed = item.data[23]
 
     for _ in range(4):
         assert_true(q.writer.try_emplace(make))
@@ -154,18 +168,16 @@ def test_borrowed_emplacement() raises:
     assert_equal(calls, 4)
     for i in range(4):
         assert_true(r1.try_consume(inspect))
-        assert_equal(built, borrowed)
-        var first_address = borrowed
+        assert_equal(observed, UInt64(i + 1))
+        observed = 0
         assert_true(r2.try_consume(inspect))
-        assert_equal(first_address, borrowed)
-        assert_equal(built, borrowed)
-        if i == 0:
-            assert_equal(built % 64, 0)
+        assert_equal(observed, UInt64(i + 1))
 
 
 def main() raises:
+    test_failed_join_returns_registration()
     test_late_join_and_drop()
     test_discard_occupied_optional()
     test_open_before_publication()
     test_unsigned_wrap_and_partial_batches()
-    test_borrowed_emplacement()
+    test_emplace_delivers_to_both_readers()

@@ -9,16 +9,27 @@
 //! The arena is initialized once. A fill callback receives existing bytes that
 //! may remain from an earlier record. It should write the entire payload. An
 //! unwinding fill publishes nothing; an unwinding consumer can retry the record.
+//!
+//! # Configuration
+//!
+//! `BYTES` is the logical capacity for headers and payloads. `SEGMENTS` is
+//! the number of independently reusable segments. It must be a power of two
+//! of at least two and divide `BYTES` evenly. Each segment must have at least
+//! four bytes and fewer than `u32::MAX` bytes. The largest payload fits in an
+//! empty segment and is `BYTES / SEGMENTS - 4` bytes. Inline headers also
+//! require alignment padding and space for a sentinel outside the logical capacity.
 
 mod arena;
 mod engine;
 mod publication;
 
 /// Packed variable-length frames. Eight banks are selected by a size-weighted record counter.
+/// See the [byte capacity and segment count](self#configuration).
 pub type SizeWeightedSpmcByteRing<const BYTES: usize, const SEGMENTS: usize> =
     engine::Ring<BYTES, SEGMENTS, publication::SizeWeighted>;
 
 /// Four-byte-aligned frames that publish a length directly in each header.
+/// See the [byte capacity and segment count](self#configuration).
 pub type InlineHeaderSpmcByteRing<const BYTES: usize, const SEGMENTS: usize> =
     engine::Ring<BYTES, SEGMENTS, publication::InlineHeader>;
 

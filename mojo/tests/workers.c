@@ -1,9 +1,16 @@
 #include <pthread.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <unistd.h>
 
 typedef void (*run_endpoint)(void *);
 typedef void (*run_indexed)(void *, size_t);
+
+/* Observe the address across a separately compiled call. */
+uintptr_t bring_test_address(const void *address)
+{
+    return (uintptr_t)address;
+}
 
 struct worker {
     run_indexed run;

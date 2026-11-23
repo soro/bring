@@ -6,6 +6,22 @@ from std.os import abort
 from std.sys import align_of
 
 
+def _fill_slot[T: Defaultable, o: MutOrigin](
+    slot: Pointer[T, o], fill: Some[def(mut T)]
+):
+    # A mut argument may read any field before writing it.
+    slot.unsafe_write(init_with=lambda () -> T: T())
+    fill(slot[])
+
+
+def _inspect_slot[
+    T: AnyType, o: ImmOrigin, F: def[borrow: ImmOrigin](ref[borrow] T)
+](slot: Pointer[T, o], inspect: F):
+    # The queue retains the allocation. Only this invocation borrows the slot.
+    var loan = 0
+    inspect(slot.unsafe_origin_cast[ImmOrigin(origin_of(loan))]()[])
+
+
 @align(64)
 @fieldwise_init
 struct _Counter(Movable):

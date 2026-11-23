@@ -20,7 +20,7 @@ int value;
 auto received = endpoints.readers[1].try_read(value);
 ```
 
-The original queue returns `Result::success`, `unavailable`, or `exhausted`.
+The original C++ queue returns `Result::success`, `unavailable`, or `exhausted`.
 The rotating queue returns `success` or `unavailable`. A call that switches its
 endpoint to a fresh pair returns `unavailable`, and the caller can retry.
 An unavailable attempt may have lost a ticket race, encountered a writer that
@@ -154,7 +154,12 @@ The model abstracts the C++ weak-memory orders.
 
 ## Rust
 
-The Rust `MaskedMpmcQueue` reports ticket exhaustion through
+In Rust, select `MaskedMpmcQueue` to schedule maintenance explicitly.
+The generic `Endpoints` name selects automatic rotation. Both accept a
+value built before `try_push` and return a value from `try_pop`. User code
+can unwind on either side of those calls without abandoning a claimed ticket.
+
+`MaskedMpmcQueue` reports ticket exhaustion through
 `TryPushError::Exhausted(value)` and `TryPopError::Exhausted`. Drain the queue
 and bring its endpoints back together to call `try_reset_quiescent(&mut self)`.
 It verifies that the bundle holds all the endpoints of the same queue and

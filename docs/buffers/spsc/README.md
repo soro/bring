@@ -15,10 +15,8 @@ int main() {
     using Ring = bring::RecordBankedSpscByteRing<65536, 4>;
     auto [writer, reader] = Ring::create();
 
-    std::uint32_t sent = 42;
-    if (!writer.try_write(sizeof(sent), [&](std::span<std::byte> bytes) noexcept {
-        std::memcpy(bytes.data(), &sent, sizeof(sent));
-    })) return 1;
+    const std::uint32_t sent = 42;
+    if (!writer.try_write(std::as_bytes(std::span{&sent, 1}))) return 1;
 
     std::uint32_t received = 0;
     if (!reader.try_consume([&](std::span<const std::byte> bytes) noexcept {
@@ -31,8 +29,15 @@ int main() {
 ```
 
 Both endpoints are move-only. Synchronize a transfer to another thread while
-the endpoint is idle. A callback must be nonthrowing and keep its span within
-the call. A writer initializes the entire span. Reentering, moving, or
+the endpoint is idle. To copy an existing record, pass a
+`std::span<const std::byte>` to `writer.try_write`. The source must stay
+readable and stable through the call and disjoint from the destination payload.
+A successful write copies the complete record, including an empty record for
+an empty span. An oversized record or a full ring returns `false` before copying.
+
+Use `writer.try_write(size, fill)` to generate a record directly in the ring.
+A callback must be nonthrowing and keep its span within the call. A fill
+callback initializes the entire payload. Reentering, moving, or
 destroying the active endpoint during the callback violates the borrow.
 An unsuccessful call returns `false` without invoking the callback. The caller
 chooses when to retry.
@@ -54,12 +59,22 @@ inside the same segment. They can still meet at the same bank.
 
 ## Segment reuse and capacity
 
-The template arguments are `CapacityBytes`, `SegmentCount`, `RecordsPerBank`
-and `BankCount`. Both bank parameters default to eight. They and the segment
-count are powers of two. The ring has at least two equal segments and each must
-hold at least a length field. The largest accepted payload is
-`Ring::max_record_size`, or `Ring::segment_size - 4`. A larger request returns
-`false` immediately. Each segment must be smaller than `UINT32_MAX` bytes.
+The first two template arguments specify the capacity in bytes and the segment
+count. By default, the writer changes banks every eight records and cycles
+through eight banks per segment. The optional third argument groups these
+settings so both address policies can share a configuration.
+
+```cpp
+constexpr bring::RecordBanking banking{.records_per_bank = 4, .bank_count = 8};
+using Computed = bring::RecordBankedSpscByteRing<65536, 4, banking>;
+using Cached = bring::CachedRecordBankedSpscByteRing<65536, 4, banking>;
+```
+
+Both banking values and the segment count must be powers of two. The ring has
+at least two equal segments and each must hold at least a length field. The
+largest accepted payload is `Ring::max_record_size`, or
+`Ring::segment_size - 4`. A larger request returns `false` immediately.
+Each segment must be smaller than `UINT32_MAX` bytes.
 
 A frame can exactly fill a segment. If the *next* frame will not fit, the
 writer needs a reusable successor. Once it has one, it clears the successor's
@@ -94,7 +109,20 @@ segment reuse and ordered delivery. [Correctness tests](../../../cpp/tests/buffe
 
 ## Rust
 
-`bring::buffers::spsc` provides both address policies with the same framing.
+`bring::buffers::spsc` provides both address policies with the same framing
+and defaults. The optional third argument is a `RecordBanking` type. Use
+`WriterOf` and `ReaderOf` to name the endpoints of a configured ring.
+
+```rust
+use bring::{ReaderOf, WriterOf};
+use bring::buffers::spsc::{CachedRecordBankedSpscByteRing, RecordBanking};
+
+type Feed = CachedRecordBankedSpscByteRing<65536, 4, RecordBanking<4, 8>>;
+let (mut writer, mut reader): (WriterOf<Feed>, ReaderOf<Feed>) = Feed::create();
+assert!(writer.try_write(b"tick"));
+assert!(reader.try_consume(|record| assert_eq!(record, b"tick")));
+```
+
 Use `try_write(&[u8])` to copy a record or `try_write_with(len, |out| …)` to fill
 it in place. The arena is initialized on creation, and reused bytes can contain
 earlier payloads. Fill the complete slice. `try_consume` lends the reader a

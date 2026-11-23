@@ -12,9 +12,10 @@
 
 namespace
 {
-using RecordBanked = bring::RecordBankedSpscByteRing<128, 2, 2, 4>;
-using CachedRecordBanked = bring::CachedRecordBankedSpscByteRing<128, 2, 2, 4>;
-using SingleBank = bring::RecordBankedSpscByteRing<128, 2, 1, 1>;
+constexpr bring::RecordBanking banking{.records_per_bank = 2, .bank_count = 4};
+using RecordBanked = bring::RecordBankedSpscByteRing<128, 2, banking>;
+using CachedRecordBanked = bring::CachedRecordBankedSpscByteRing<128, 2, banking>;
+using SingleBank = bring::RecordBankedSpscByteRing<128, 2, bring::RecordBanking{.records_per_bank = 1, .bank_count = 1}>;
 using Policies = ::testing::Types<RecordBanked, CachedRecordBanked, SingleBank>;
 
 template <class Queue> class SpscByteRingTest : public ::testing::Test
@@ -72,13 +73,20 @@ TYPED_TEST(SpscByteRingTest, RejectsOversizePreservingPendingAndAcceptsEmptyAndE
 {
     static_assert(TypeParam::max_record_size == 60);
     auto [writer, reader] = TypeParam::create();
-    ASSERT_TRUE(write_record(writer, 0, 0));
+    ASSERT_TRUE(writer.try_write({}));
     const auto unexpected = [](auto) noexcept { ADD_FAILURE() << "oversize record accepted"; };
     EXPECT_FALSE(writer.try_write(61, unexpected));
     EXPECT_FALSE(writer.try_write(std::numeric_limits<std::size_t>::max(), unexpected));
+    std::array<std::byte, 61> source{};
+    EXPECT_FALSE(writer.try_write(source));
     // A 4-byte empty frame, followed by a 60-byte encoded frame, fills this segment exactly.
     ASSERT_TRUE(write_record(writer, 56, 1));
-    ASSERT_TRUE(write_record(writer, 60, 2));
+    auto record = std::span{source}.first<60>();
+    for (std::size_t i = 0; i < record.size(); ++i)
+        record[i] = payload_byte(2, i);
+    ASSERT_TRUE(writer.try_write(record));
+    source.fill(std::byte{0});
+    EXPECT_FALSE(writer.try_write(record));
     for (std::size_t i = 0; i != 3; ++i)
     {
         constexpr std::array<std::size_t, 3> expected{0, 56, 60};

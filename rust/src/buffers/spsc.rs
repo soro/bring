@@ -3,8 +3,40 @@
 //! Frames contain a four-byte native-endian length and a contiguous payload.
 //! A publication bank certifies the entire prefix up to its byte end. The
 //! reader releases space one segment at a time.
+//!
+//! # Configuration
+//!
+//! `CAPACITY` is the total number of bytes available for frame headers and
+//! payloads. `SEGMENTS` is the number of independently reclaimed segments.
+//! It must be a power of two of at least two and divide `CAPACITY` evenly.
+//! Each segment must hold at least four bytes and fewer than `u32::MAX`
+//! bytes. A record stays in one segment, so the largest payload is
+//! `CAPACITY / SEGMENTS - 4` bytes.
+//!
+//! `Banking` defaults to [`RecordBanking<8, 8>`](RecordBanking). Choose
+//! [`RecordBankedSpscByteRing`] to compute segment addresses or
+//! [`CachedRecordBankedSpscByteRing`] to cache them in each endpoint.
+//! Both use the same frame format and settings.
+//!
+//! ```
+//! use bring::{ReaderOf, WriterOf};
+//! use bring::buffers::spsc::{CachedRecordBankedSpscByteRing, RecordBanking};
+//!
+//! type Feed = CachedRecordBankedSpscByteRing<65536, 4, RecordBanking<4, 8>>;
+//! assert_eq!(Feed::MAX_RECORD_SIZE, 16_380);
+//!
+//! fn receive(input: &mut ReaderOf<Feed>) -> bool {
+//!     input.try_consume(|bytes| assert_eq!(bytes, b"tick"))
+//! }
+//!
+//! let (mut writer, mut reader): (WriterOf<Feed>, ReaderOf<Feed>) = Feed::create();
+//! assert!(writer.try_write(b"tick"));
+//! assert!(receive(&mut reader));
+//! ```
 
+use crate::{EndpointTypes, ReaderOf, WriterOf};
 use std::cell::UnsafeCell;
+use std::marker::PhantomData;
 use std::ptr;
 use std::slice;
 use std::sync::Arc;
@@ -124,33 +156,56 @@ impl<const B: usize, const K: usize> Position<B, K> {
     }
 }
 
+/// Groups consecutive records onto publication banks within each segment.
+///
+/// `RECORDS_PER_BANK` sets how many records use the same bank before the
+/// writer switches. `BANKS` is the number of cache-line-sized banks per
+/// segment. Both counts must be powers of two and both default to eight.
+/// Each write publishes its record before returning, even when consecutive
+/// writes use the same bank.
+pub struct RecordBanking<const RECORDS_PER_BANK: usize = 8, const BANKS: usize = 8>;
+
 /// Computes the payload and metadata addresses from the current segment number.
+///
+/// Choose the [capacity, segment count, and banking policy](self#configuration).
+/// [`Ring::create()`](SpscByteRing::create) returns a [`WriterOf<Ring>`](WriterOf)
+/// and a [`ReaderOf<Ring>`](ReaderOf). [`MAX_RECORD_SIZE`](SpscByteRing::MAX_RECORD_SIZE)
+/// gives the maximum payload length in bytes.
 pub type RecordBankedSpscByteRing<
     const CAPACITY: usize,
     const SEGMENTS: usize,
-    const RECORDS_PER_BANK: usize = 8,
-    const BANKS: usize = 8,
-> = SpscByteRing<CAPACITY, SEGMENTS, RECORDS_PER_BANK, BANKS, 0>;
+    Banking = RecordBanking,
+> = SpscByteRing<CAPACITY, SEGMENTS, Banking, 0>;
 
 /// Caches the two current segment addresses per endpoint until the next handoff.
+///
+/// Choose the [capacity, segment count, and banking policy](self#configuration).
+/// [`Ring::create()`](SpscByteRing::create) returns a [`WriterOf<Ring>`](WriterOf)
+/// and a [`ReaderOf<Ring>`](ReaderOf). [`MAX_RECORD_SIZE`](SpscByteRing::MAX_RECORD_SIZE)
+/// gives the maximum payload length in bytes.
 pub type CachedRecordBankedSpscByteRing<
     const CAPACITY: usize,
     const SEGMENTS: usize,
-    const RECORDS_PER_BANK: usize = 8,
-    const BANKS: usize = 8,
-> = SpscByteRing<CAPACITY, SEGMENTS, RECORDS_PER_BANK, BANKS, 1>;
+    Banking = RecordBanking,
+> = SpscByteRing<CAPACITY, SEGMENTS, Banking, 1>;
 
-#[doc(hidden)]
-pub enum SpscByteRing<
-    const CAPACITY: usize,
-    const SEGMENTS: usize,
-    const RECORDS_PER_BANK: usize,
-    const BANKS: usize,
-    const CACHE: usize,
-> {}
+/// Shared factory for the [computed](RecordBankedSpscByteRing) and
+/// [cached](CachedRecordBankedSpscByteRing) address policies.
+/// The named aliases set `CACHE` to zero for computed addresses and one for
+/// cached addresses.
+pub struct SpscByteRing<const CAPACITY: usize, const SEGMENTS: usize, Banking, const CACHE: usize>(
+    PhantomData<Banking>,
+);
+
+impl<const C: usize, const S: usize, const G: usize, const B: usize, const K: usize> EndpointTypes
+    for SpscByteRing<C, S, RecordBanking<G, B>, K>
+{
+    type Writer = Writer<C, S, G, B, K>;
+    type Reader = Reader<C, S, G, B, K>;
+}
 
 impl<const C: usize, const S: usize, const G: usize, const B: usize, const K: usize>
-    SpscByteRing<C, S, G, B, K>
+    SpscByteRing<C, S, RecordBanking<G, B>, K>
 {
     const VALID_GEOMETRY: () = {
         assert!(S >= 2 && S.is_power_of_two() && C.is_multiple_of(S));
@@ -165,7 +220,7 @@ impl<const C: usize, const S: usize, const G: usize, const B: usize, const K: us
     };
 
     /// Creates an empty ring. Each endpoint belongs to one thread at a time.
-    pub fn create() -> (Writer<C, S, G, B, K>, Reader<C, S, G, B, K>) {
+    pub fn create() -> (WriterOf<Self>, ReaderOf<Self>) {
         let () = Self::VALID_GEOMETRY;
         let shared = Shared::new();
         let writer = Writer {
@@ -229,7 +284,7 @@ impl<const C: usize, const S: usize, const G: usize, const B: usize, const K: us
     /// A failed attempt skips the callback. A panic leaves the record unpublished.
     /// Payload bytes are initialized but may retain contents from an earlier lap.
     pub fn try_write_with(&mut self, size: usize, fill: impl FnOnce(&mut [u8])) -> bool {
-        if size > SpscByteRing::<C, S, G, B, K>::MAX_RECORD_SIZE {
+        if size > SpscByteRing::<C, S, RecordBanking<G, B>, K>::MAX_RECORD_SIZE {
             return false;
         }
         let footprint = HEADER + size;
@@ -316,5 +371,43 @@ impl<const C: usize, const S: usize, const G: usize, const B: usize, const K: us
         self.position
             .finish(self.position.offset + HEADER as u32 + length);
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn segment_rollover_preserves_backpressure_and_delivery() {
+        fn check<const K: usize>() {
+            // Two eight-byte segments, with one four-byte payload per segment.
+            let (mut writer, mut reader) = SpscByteRing::<16, 2, RecordBanking<1, 2>, K>::create();
+            let start = usize::MAX - 1;
+            let shared = &reader.shared;
+            writer.position = Position::new(shared, start);
+            reader.position = Position::new(shared, start);
+            writer.segment_limit = start.wrapping_add(2);
+            shared.reader_segment.0.store(start, Ordering::Relaxed);
+
+            assert!(writer.try_write(&[1; 4])); // Segment MAX - 1.
+            assert!(writer.try_write(&[2; 4])); // Segment MAX.
+            assert!(!writer.try_write(&[3; 4]));
+            assert!(reader.try_consume(|bytes| assert_eq!(bytes, &[1; 4])));
+            // Reading the last record keeps its segment pinned until the reader advances.
+            assert!(!writer.try_write(&[3; 4]));
+            assert!(reader.try_consume(|bytes| assert_eq!(bytes, &[2; 4])));
+            assert!(writer.try_write(&[3; 4])); // Segment zero reuses the first slot.
+            assert_eq!(writer.position.segment, 0);
+            assert!(!writer.try_write(&[4; 4]));
+            assert!(reader.try_consume(|bytes| assert_eq!(bytes, &[3; 4])));
+            assert_eq!(reader.position.segment, 0);
+            assert!(writer.try_write(&[4; 4]));
+            assert!(reader.try_consume(|bytes| assert_eq!(bytes, &[4; 4])));
+            assert!(!reader.try_consume(|_| panic!("stale record after rollover")));
+        }
+
+        check::<0>(); // Computed bases.
+        check::<1>(); // Cached bases.
     }
 }

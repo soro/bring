@@ -5,9 +5,21 @@
 //! an explicit `release`. A batch releases all complete segments when its
 //! callback returns. The producer reloads this cursor only when it runs out
 //! of reusable slots.
+//!
+//! # Configuration
+//!
+//! - `T` is a `Copy` payload. Moving endpoints between threads requires `T: Send`.
+//! - `N` counts slots. It must be a power of two from 2 through `usize::MAX / 2`.
+//! - `SEGMENTS` sets the number of reclamation segments. Choose a power of
+//!   two from 2 through `N`, or zero (the default) for `min(4, N)`.
+//! - `BLOCK` is the publication block size in items. Choose a power of two
+//!   that fits in one segment. Zero (the default) selects the smaller of
+//!   64 and the segment size. The banked writer switches banks at block
+//!   boundaries. The two-tier writer updates its coarse cursor there.
 
 use super::WriteBatch;
 use super::init::InPlaceInit;
+use crate::{EndpointTypes, ReaderOf, WriterOf};
 use std::cell::UnsafeCell;
 use std::marker::PhantomData;
 use std::mem::MaybeUninit;
@@ -224,16 +236,17 @@ impl<T, const N: usize, P: Publication> Shared<T, N, P> {
 }
 
 /// Bounded banked publication. At most eight distinct cache lines carry
-/// published ends. Zero segment/block arguments select the C++ geometry:
-/// up to four segments and a publication block of up to 64 items.
+/// published ends. See the [queue parameters](self#configuration).
 pub type BankedSpscQueue<T, const N: usize, const SEGMENTS: usize = 0, const BLOCK: usize = 0> =
     Queue<T, N, SEGMENTS, BLOCK, publication::Banked>;
 
 /// The default single-producer, single-consumer queue uses banked publication.
+/// See the [queue parameters](self#configuration).
 pub type SpscQueue<T, const N: usize, const SEGMENTS: usize = 0, const BLOCK: usize = 0> =
     BankedSpscQueue<T, N, SEGMENTS, BLOCK>;
 
 /// Exact publication after every commit and a separate completed-block cursor.
+/// See the [queue parameters](self#configuration).
 pub type TwoTierSpscQueue<T, const N: usize, const SEGMENTS: usize = 0, const BLOCK: usize = 0> =
     Queue<T, N, SEGMENTS, BLOCK, publication::TwoTier>;
 
@@ -256,15 +269,20 @@ pub struct Queue<T, const N: usize, const SEGMENTS: usize, const BLOCK: usize, P
     PhantomData<(T, P)>,
 );
 
+impl<T, const N: usize, const S: usize, const B: usize, P: Publication> EndpointTypes
+    for Queue<T, N, S, B, P>
+{
+    type Writer = Writer<T, N, S, B, P>;
+    type Reader = Reader<T, N, S, B, P>;
+}
+
 impl<T: Copy, const N: usize, const S: usize, const B: usize, P: Publication> Queue<T, N, S, B, P> {
     /// Creates exactly one writer and one reader. Each may be moved to its own thread when T is Send.
-    #[allow(clippy::type_complexity)]
-    pub fn create() -> (Writer<T, N, S, B, P>, Reader<T, N, S, B, P>) {
+    pub fn create() -> (WriterOf<Self>, ReaderOf<Self>) {
         Self::create_at(0)
     }
 
-    #[allow(clippy::type_complexity)]
-    fn create_at(cursor: usize) -> (Writer<T, N, S, B, P>, Reader<T, N, S, B, P>) {
+    fn create_at(cursor: usize) -> (WriterOf<Self>, ReaderOf<Self>) {
         let () = Geometry::<N, S, B>::VALID;
         let size = Geometry::<N, S, B>::SEGMENT_SIZE;
         let state = Shared::new(cursor);

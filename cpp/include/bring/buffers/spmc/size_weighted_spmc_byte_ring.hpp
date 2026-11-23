@@ -206,6 +206,17 @@ template <std::size_t CapacityBytes, std::size_t SegmentCount> class SizeWeighte
             pos_.bank_position += frame_weight(length);
             return true;
         }
+
+        // Copy one complete record. Source bytes must stay readable and stable
+        // through the call and must not overlap the destination payload.
+        [[nodiscard]] bool try_write(std::span<const std::byte> bytes) noexcept
+        {
+            return try_write(bytes.size(), [bytes](std::span<std::byte> out) noexcept
+            {
+                if (!bytes.empty())
+                    std::memcpy(out.data(), bytes.data(), bytes.size());
+            });
+        }
     };
 
     class Subscriptions;

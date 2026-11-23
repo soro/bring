@@ -10,7 +10,7 @@ for test in test_spsc_queue test_spsc_buffer test_spmc_broadcast_queue test_spmc
 done
 
 "${CC:-cc}" -std=c11 -pthread -c tests/workers.c -o "$work/workers.o"
-for test in test_spsc_threads test_spmc_threads test_mpmc_threads; do
+for test in test_typed_slots test_spsc_threads test_spmc_threads test_mpmc_threads; do
     "${MOJO:-mojo}" build -I . -Xlinker "$work/workers.o" -Xlinker -lpthread \
         "tests/$test.mojo" -o "$work/$test"
     "$work/$test"
@@ -27,7 +27,14 @@ expect_rejection() {
     fi
 }
 expect_rejection retain_payload 'cannot implicitly convert'
+expect_rejection retain_spsc_batch 'cannot implicitly convert'
 expect_rejection reenter_writer 'aliasing values'
 expect_rejection copy_subscriber "value has no attribute 'copy'"
 expect_rejection raise_after_claim "value passed to 'make' cannot be converted"
 expect_rejection use_after_unsubscribe "use of uninitialized value 'reader'"
+expect_rejection retain_fill_slot "cannot implicitly convert 'Pointer[Int, origin_of(slot)]'"
+expect_rejection retain_read_slot "cannot implicitly convert 'Pointer[Int, o]'"
+expect_rejection reenter_fill_slot "aliasing values passed mutably"
+expect_rejection raise_during_fill_slot "value passed to 'fill' cannot be converted"
+expect_rejection mutate_read_slot "value passed to 'inspect' cannot be converted"
+expect_rejection fill_slot_without_default "conforms_to(T, Defaultable)"

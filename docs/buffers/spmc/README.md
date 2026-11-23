@@ -48,6 +48,12 @@ logical bytes. A record must fit in one segment, so the largest accepted
 payload is `Ring::max_record_size`, or `CapacityBytes / SegmentCount - 4`.
 A zero-length payload is valid.
 
+To publish an existing record, pass a `std::span<const std::byte>` to
+`writer.try_write`. Keep its bytes readable and stable through the call and
+disjoint from the destination payload. The writer copies the record once
+for all subscribers. An empty span publishes an empty record. A full ring or
+oversized record returns `false` before copying.
+
 The writer and each reader are move-only. An endpoint belongs to one thread at
 a time. Fill every payload byte and keep the borrow within the nonthrowing
 callback. Operations on the same endpoint, including moving or resetting it,
@@ -57,9 +63,14 @@ retries.
 
 Copies of the subscription handle may register readers concurrently. A
 successful subscriber starts at a committed frame boundary observed during its
-call. Registration can return an empty optional during a race. Resetting or
-dropping a reader releases its pin. A reader can drain published records after
-the writer exits.
+call. Registration can return an empty optional during a race. A reader can
+drain published records after the writer exits.
+
+If you keep the result in `auto reader = subscriptions.try_subscribe()`, use
+`reader.reset()` to unsubscribe. This destroys the contained reader, releases
+its pin and makes `if (reader)` false. Calling `reader->reset()` on an engaged
+optional releases the pin but leaves a reader object inside it. In that case
+`if (reader)` still succeeds. Assign a fresh subscription before polling again.
 
 ## Size-weighted banking
 

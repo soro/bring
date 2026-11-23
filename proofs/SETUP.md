@@ -55,7 +55,7 @@ make -C proofs
 make -C proofs check
 ```
 
-`make` compiles the modules under `Bring.SPSC`. `make check` also runs `coqchk` recursively on their compiled proof terms and imports, then lists any axioms or unsafe kernel settings. Run `make -C proofs clean` before changing the compiler or dependency checkout.
+`make` compiles the modules under `Bring.SPSC`. `make check` also runs `coqchk` recursively on their compiled proof terms and imports, and prints its context summary. The current proofs and their pinned imports have an empty axiom list. The target requires the checker to succeed and explicitly report `* Axioms: <none>`. An admitted theorem, even one unused by the other proofs, makes the target fail. Run `make -C proofs clean` before changing the compiler or dependency checkout.
 
 If your checkout has the extracted Linux toolchain in `build/irc11-pldi24`, select it for one invocation from the bring root.
 

@@ -1,5 +1,6 @@
 use super::arena::{Arena, HEADER};
 use super::publication::{CacheLine, Frame, Publication};
+use crate::EndpointTypes;
 use std::marker::PhantomData;
 use std::slice;
 use std::sync::Arc;
@@ -30,6 +31,11 @@ impl<const B: usize, const S: usize, P: Publication> State<B, S, P> {
 }
 
 pub struct Ring<const B: usize, const S: usize, P>(PhantomData<P>);
+
+impl<const B: usize, const S: usize, P: Publication> EndpointTypes for Ring<B, S, P> {
+    type Writer = Writer<B, S, P>;
+    type Reader = Reader<B, S, P>;
+}
 
 impl<const B: usize, const S: usize, P: Publication> Ring<B, S, P> {
     pub const CAPACITY: usize = B;

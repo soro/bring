@@ -66,12 +66,22 @@ until the callback or payload constructor returns before using, moving, or
 destroying its endpoint. A callback may use the opposite endpoint subject to
 that endpoint's thread confinement.
 
+### Copying payloads
+
 All payloads must be unqualified, non-array object types with trivial destructors.
 `try_emplace` also supports types that are not implicit-lifetime types.
 `try_write` requires trivial, nonthrowing copy construction. An implicitly
 copied union uses its object representation. For a union source whose storage
 overlaps a neighboring member, use `try_emplace` with a constructor that
 initializes the active member explicitly.
+
+`try_read(destination)` assigns to an existing object. Implicit copy assignment
+of a union copies its whole object representation. If the destination is a union
+whose storage overlaps another live member, that assignment can also write
+bytes belonging to its neighbor. This can occur with a `[[no_unique_address]]`
+union member. Use `try_consume` and copy the active member explicitly in that
+case. `try_consume` also accepts payloads that lack trivial, nonthrowing copy
+assignment. [C++23 union assignment](https://timsong-cpp.github.io/cppwp/n4950/class.copy.assign#13)
 
 `write_batch` requires trivial copyability and trivial copy construction.
 Supply a contiguous span of live, initialized `T` objects. Keep the source
@@ -85,7 +95,6 @@ requirements apply to `produce_up_to`. Use it for a source such as a packet
 receive burst that can return fewer descriptors than requested. If the callback
 returns zero or a count larger than the offered span, the writer publishes
 nothing and returns zero. The callback is skipped when no space is offered.
-Use `try_consume` for payloads that lack trivial, nonthrowing copy assignment.
 
 ## Layout and ordinary operations
 
@@ -250,6 +259,9 @@ whole batch unpublished. [Batch API](../../../rust/src/queues/write_batch.rs)
 ## Mojo
 
 The Mojo factories `BankedSpscQueue` and `TwoTierSpscQueue` share their
-placement, partial-batch and borrow APIs. Both reclaim whole segments and
-use wrapping unsigned cursors. The factory selects the publication policy
-at compile time. [Mojo usage](../../../mojo/README.md)
+placement, partial-batch and borrow APIs. Both use wrapping unsigned cursors.
+`reader.consume_batch(maximum, callback)` lends one contiguous published prefix
+as an immutable span and returns its length. The borrow can cross reclamation
+segments and ends at or before physical wrap. After the callback, one release
+store returns all segments completed by the batch. The factory selects the
+publication policy at compile time. [Mojo usage](../../../mojo/README.md)

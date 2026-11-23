@@ -6,6 +6,8 @@ from std.memory import Allocation, ArcPointer, Layout, alloc, dealloc
 from std.sys import align_of, size_of
 from std.traits import IsTriviallyCopyable, IsTriviallyDeinitable
 
+from ._storage import _fill_slot, _inspect_slot
+
 
 @fieldwise_init
 struct MpmcStatus(Equatable, TrivialRegisterPassable):
@@ -245,7 +247,7 @@ struct _Endpoint[
         Atomic[UInt64].store[ordering=.RELEASE](self._target, self._bits)
 
     def try_emplace(mut self, make: Some[def() -> Self.T]) -> MpmcStatus where Self.writing:
-        """Claim one slot and construct there. A stalled factory holds its ticket."""
+        """Claim a ticket, call the factory, and publish its result."""
         var ticket = UInt64(0)
         var result = self._claim(ticket)
         if result == MpmcStatus.SUCCESS:
@@ -253,16 +255,36 @@ struct _Endpoint[
             self._complete(ticket)
         return result
 
+    def try_fill_slot(
+        mut self, fill: Some[def(mut Self.T)]
+    ) -> MpmcStatus where Self.writing and conforms_to(Self.T, Defaultable):
+        """Lend the default-initialized slot, then complete its ticket."""
+        var ticket = UInt64(0)
+        var result = self._claim(ticket)
+        if result == MpmcStatus.SUCCESS:
+            _fill_slot(self._owner.ptr()[]._slot(ticket), fill)
+            self._complete(ticket)
+        return result
+
     def try_push(mut self, value: Self.T) -> MpmcStatus where Self.writing:
         return self.try_emplace(lambda () -> Self.T: value.copy())
 
     def try_consume(mut self, consume: Some[def(Self.T)]) -> MpmcStatus where not Self.writing:
-        """Borrow one exclusively claimed slot. Reuse waits for callback return."""
+        """Inspect one claimed value. Reuse waits for callback return."""
+        def visit[o: ImmOrigin](ref[o] value: Self.T) {imm consume}:
+            consume(value)
+
+        return self.try_consume_ref(visit)
+
+    def try_consume_ref[F: def[o: ImmOrigin](ref[o] Self.T)](
+        mut self, inspect: F
+    ) -> MpmcStatus where not Self.writing:
+        """Lend an immutable reference to the claimed slot until inspect returns."""
         var ticket = UInt64(0)
         var result = self._claim(ticket)
         if result == MpmcStatus.SUCCESS:
             var slot = self._owner.ptr()[]._slot(ticket)
-            consume(slot.as_imm()[])
+            _inspect_slot(slot.as_imm(), inspect)
             slot.unsafe_deinit_pointee()
             self._complete(ticket)
         return result

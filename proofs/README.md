@@ -123,3 +123,6 @@ success and a client-level COMPASS linearizability specification remain open.
 
 For the exact toolchain and the command that independently checks the proof
 terms and their imported dependencies, see [Building the proofs](SETUP.md).
+
+Bring’s proof sources share the [project license](../LICENSE). The iRC11
+artifact and its dependencies carry their own license notices.

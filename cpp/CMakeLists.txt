@@ -1,18 +1,15 @@
 cmake_minimum_required(VERSION 3.23)
 
-if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-  project(
-    bring
-    VERSION 0.1.0
-    DESCRIPTION "Header-only C++ ring queues and byte buffers"
-    LANGUAGES CXX)
-endif()
+include(cmake/bringProject.cmake)
+project(
+  bring
+  VERSION ${bring_project_version}
+  DESCRIPTION "Header-only C++ ring queues and byte buffers"
+  LANGUAGES CXX)
 
+bring_development_options()
 include(CMakePackageConfigHelpers)
 include(GNUInstallDirs)
-
-option(BRING_BUILD_TESTS "Build bring unit tests" ${PROJECT_IS_TOP_LEVEL})
-option(BRING_ENABLE_WARNINGS "Enable warnings for bring development targets" ${PROJECT_IS_TOP_LEVEL})
 
 add_library(bring INTERFACE)
 add_library(bring::bring ALIAS bring)
@@ -44,6 +41,13 @@ install(
   DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/include/
   DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 
+install(
+  FILES
+    "${CMAKE_CURRENT_SOURCE_DIR}/../LICENSE"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../LICENSE-APACHE"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../LICENSE-MIT"
+  DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/bring)
+
 configure_package_config_file(
   ${CMAKE_CURRENT_SOURCE_DIR}/cmake/bringConfig.cmake.in
   ${CMAKE_CURRENT_BINARY_DIR}/bringConfig.cmake
@@ -52,7 +56,8 @@ configure_package_config_file(
 write_basic_package_version_file(
   ${CMAKE_CURRENT_BINARY_DIR}/bringConfigVersion.cmake
   VERSION ${PROJECT_VERSION}
-  COMPATIBILITY SameMajorVersion)
+  COMPATIBILITY SameMajorVersion
+  ARCH_INDEPENDENT)
 
 install(
   EXPORT bringTargets
@@ -65,9 +70,7 @@ install(
     ${CMAKE_CURRENT_BINARY_DIR}/bringConfigVersion.cmake
   DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/bring)
 
-include(CTest)
-
-if(BRING_BUILD_TESTS)
+if(BRING_BUILD_TESTS AND (NOT DEFINED BUILD_TESTING OR BUILD_TESTING))
   enable_testing()
   add_subdirectory(tests)
 endif()

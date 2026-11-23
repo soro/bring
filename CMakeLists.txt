@@ -1,10 +1,11 @@
 cmake_minimum_required(VERSION 3.23)
 
+include(cpp/cmake/bringProject.cmake)
 project(
   bring
-  VERSION 0.1.0
+  VERSION ${bring_project_version}
   DESCRIPTION "Low-latency ring queues and byte buffers"
   LANGUAGES CXX)
 
-include(CTest)
+bring_development_options()
 add_subdirectory(cpp)

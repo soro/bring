@@ -1,6 +1,19 @@
 #![cfg(not(feature = "loom"))]
 use bring::queues::spsc::{BankedSpscQueue, TwoTierSpscQueue};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+// Release a retrying peer before the thread scope joins an unwinding worker.
+struct CancelOnPanic<'a>(&'a AtomicBool);
+
+impl Drop for CancelOnPanic<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+}
 
 macro_rules! contract {
     ($module:ident, $policy:ident) => {
@@ -92,19 +105,32 @@ macro_rules! contract {
             #[test]
             fn concurrent_reader_preserves_sequence_across_bank_and_segment_reuse() {
                 let (mut writer, mut reader) = $policy::<(u32, u32), 64, 4, 2>::create();
+                let count: u32 = if cfg!(miri) { 256 } else { 16_384 };
+                let cancelled = AtomicBool::new(false);
+                let deadline = Instant::now() + Duration::from_secs(60);
                 std::thread::scope(|scope| {
-                    scope.spawn(move || {
-                        for seq in 0..16_384_u32 {
+                    scope.spawn(|| {
+                        let _cancel_on_panic = CancelOnPanic(&cancelled);
+                        for seq in 0..count {
                             while writer.try_push((seq, !seq)).is_err() {
+                                if cancelled.load(Ordering::Relaxed) {
+                                    return;
+                                }
+                                assert!(Instant::now() < deadline, "writer stalled at {seq}");
                                 std::thread::yield_now();
                             }
                         }
                     });
-                    for seq in 0..16_384_u32 {
+                    let _cancel_on_panic = CancelOnPanic(&cancelled);
+                    for seq in 0..count {
                         let value = loop {
                             if let Some(value) = reader.try_pop() {
                                 break value;
                             }
+                            if cancelled.load(Ordering::Relaxed) {
+                                return;
+                            }
+                            assert!(Instant::now() < deadline, "reader stalled at {seq}");
                             std::thread::yield_now();
                         };
                         assert_eq!(value, (seq, !seq));

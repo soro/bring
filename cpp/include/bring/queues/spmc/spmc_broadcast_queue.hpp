@@ -202,7 +202,7 @@ class BasicSpmcBroadcastQueue
         }
 
         [[nodiscard]] bool try_write(const T &value) noexcept
-            requires(byte_copyable && std::is_nothrow_copy_constructible_v<T>)
+            requires(std::is_trivially_copy_constructible_v<T> && std::is_nothrow_copy_constructible_v<T>)
         {
             return try_emplace(value);
         }

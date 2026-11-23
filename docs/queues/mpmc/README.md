@@ -103,9 +103,10 @@ Rotation has to account for a thread paused on either side of its claim.
 With `N` producer and consumer endpoints in total, `N + 1` pairs guarantee
 at least one unbound pair. An idle endpoint can sit out many rotations. When
 it resumes and sees its old cursor exhausted, it adopts the active pair under
-the mutex and discards its cached range. A call that rotates or rebinds
-returns `unavailable` and its caller can retry. Ordinary claims never take the
-rotation mutex. Rotation costs a final-lap scan and a clear of all mask rows.
+the mutex and discards its cached range. The caller retries after rotation or
+rebinding. C++ reports `unavailable`, Rust reports `Contended`, and Mojo
+reports `CONTENDED`. Ordinary claims never take the rotation mutex. Rotation
+costs a final-lap scan and a clear of all mask rows.
 
 ## Using it in C++23
 
@@ -146,6 +147,9 @@ For 16,384 slots, 32 slots per block and two endpoints on each side, that is
   and works with nonassignable payloads. `T` must be trivially destructible.
   The chosen construction, copy, or callback must be nonthrowing. A constructor
   or callback must not reenter, move, or destroy its own endpoint.
+- In both masked queues, if a `try_read` destination is a union whose storage
+  overlaps another member, use `try_consume` and copy the active member
+  explicitly. [Union copy requirements](../spsc/README.md#copying-payloads)
 - `unavailable` means this attempt transferred nothing. An empty or full queue,
   a lost ticket race, an unfinished slot, or an epoch handoff can all produce
   this result. The caller chooses when to retry. A stalled producer at the
@@ -159,11 +163,19 @@ for the held-callback and dormant-endpoint examples.
 
 ## Rust
 
-`bring::queues::mpmc::RotatingMaskedMpmcQueue::<T, CAPACITY, WRITERS, READERS>::create()`
-returns fixed arrays of writer and reader handles. Each worker takes ownership
-of its handle. A failed `try_push` returns the offered value in the error so
-the worker can retry. The successful claim-to-completion interval runs no user
-code. This module requires 64-bit atomic operations.
+`bring::queues::mpmc::Endpoints::<T, CAPACITY, WRITERS, READERS>::create()`
+returns the rotating queue’s fixed arrays of writer and reader handles.
+`RotatingMaskedMpmcQueue` names the same type. A fifth argument selects the
+block size and a sixth selects the epoch length in laps. Code using the
+former seventh argument can omit `true`. For `false`, use
+`MaskedMpmcQueue<T, CAPACITY, WRITERS, READERS, BLOCK>` and reset explicitly.
+
+Each worker takes ownership of its handle. Construct the value before
+`try_push`, and process it after `try_pop` returns. A panic during either
+step leaves the queue’s claim and completion records consistent. Panicking
+after a successful pop consumes that item, so applications that need to
+retry processing must retain it themselves. A failed push returns its input
+in the error. This module requires 64-bit atomic operations.
 [Rust implementation](../../../rust/src/queues/mpmc.rs)
 
 ## Mojo

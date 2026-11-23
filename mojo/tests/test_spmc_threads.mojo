@@ -41,7 +41,7 @@ def _size(sequence: Int) -> Int:
 trait _Broadcast:
     comptime Writer: Movable & Deinitable
     comptime Reader: Movable & Deinitable
-    comptime Subscriptions: Movable & Deinitable
+    comptime Subscriptions: Copyable & Deinitable
 
     @staticmethod
     def publish(mut writer: Self.Writer, sequence: Int) -> Bool:
@@ -263,7 +263,66 @@ def _run[
     )
 
 
+@fieldwise_init
+struct _JoinPair[Ops: _Broadcast](Movable):
+    var handles: Array[Self.Ops.Subscriptions, 2]
+    var readers: Array[Optional[Self.Ops.Reader], 2]
+    var ready: UInt64
+
+
+def _join_worker[
+    Ops: _Broadcast
+](p: Pointer[_JoinPair[Ops], MutUntrackedOrigin], index: UInt) abi("C"):
+    # Each worker owns one handle and its result. The gate puts both first
+    # attempts at the same stationary tail. A losing CAS may require a retry.
+    var ready = Pointer(to=p[].ready)
+    _ = Atomic[UInt64].fetch_add[ordering=.ACQUIRE_RELEASE](ready, 1)
+    _wait(ready, 2)
+    for _ in range(1024):
+        var joined = Ops.subscribe(p[].handles[Int(index)])
+        if joined:
+            p[].readers[Int(index)] = joined^
+            return
+    abort("subscriber could not join the stationary broadcast")
+
+
+def _race_registration[
+    Ops: _Broadcast
+](var writer: Ops.Writer, var subscriptions: Ops.Subscriptions):
+    var handles: Array[Ops.Subscriptions, 2] = [
+        subscriptions.copy(), subscriptions^
+    ]
+    var readers: Array[Optional[Ops.Reader], 2] = [None, None]
+    var pair = _JoinPair[Ops](handles^, readers^, 0)
+    external_call["bring_test_run_group", NoneType](
+        UInt(2), _join_worker[Ops], Pointer(to=pair)
+    )
+
+    # All three layouts fit eight of the initial records per segment.
+    # Neither reader crosses that segment before we release its subscription.
+    for sequence in range(32):
+        if not Ops.publish(writer, sequence):
+            abort("producer stopped before filling the first lap")
+    for index in range(2):
+        _require(Ops.read(pair.readers[index].value(), _no_wait), 0)
+    if Ops.publish(writer, 32):
+        abort("producer reused a segment with two subscribers")
+    Ops.unsubscribe(pair.readers[0].take())
+    if Ops.publish(writer, 32):
+        abort("releasing one subscription dropped the other subscriber's pin")
+    _require(Ops.read(pair.readers[1].value(), _no_wait), 1)
+    Ops.unsubscribe(pair.readers[1].take())
+    if not Ops.publish(writer, 32):
+        abort("released subscriptions still block segment reuse")
+
+
 def main():
+    comptime Packed = SizeWeightedSpmcByteRing[1024, 4]
+    comptime Inline = InlineHeaderSpmcByteRing[1024, 4]
+    for _ in range(16):
+        _Items.Queue.create().split(_race_registration[_Items])
+        Packed.create().split(_race_registration[_Records[False]])
+        Inline.create().split(_race_registration[_Records[True]])
     _Items.Queue.create().split(_run[_Items])
-    SizeWeightedSpmcByteRing[1024, 4].create().split(_run[_Records[False]])
-    InlineHeaderSpmcByteRing[1024, 4].create().split(_run[_Records[True]])
+    Packed.create().split(_run[_Records[False]])
+    Inline.create().split(_run[_Records[True]])

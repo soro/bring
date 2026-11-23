@@ -64,6 +64,30 @@ bool empty(auto &reader)
     return !reader.try_consume([](std::span<const std::byte>) noexcept { ADD_FAILURE() << "Unexpected record"; });
 }
 
+TYPED_TEST(SpmcByteRing, CopiesEmptyAndExactFitSpansForEverySubscriber)
+{
+    auto [writer, subscriptions] = TypeParam::create();
+    auto first = subscriptions.try_subscribe();
+    auto second = subscriptions.try_subscribe();
+    ASSERT_TRUE(first && second);
+
+    std::array<std::byte, largest_record + 1> source{};
+    ASSERT_TRUE(writer.try_write({}));
+    EXPECT_FALSE(writer.try_write(source));
+    auto record = std::span{source}.first<largest_record>();
+    fill(record, 23);
+    ASSERT_TRUE(writer.try_write(record));
+    source.fill(std::byte{0});
+    EXPECT_FALSE(writer.try_write(record));
+
+    for (auto *reader : {&*first, &*second})
+    {
+        ASSERT_TRUE(consume(*reader, 0, 0));
+        ASSERT_TRUE(consume(*reader, largest_record, 23));
+        EXPECT_TRUE(empty(*reader));
+    }
+}
+
 TYPED_TEST(SpmcByteRing, LateReaderStartsAtTheNextRecordAcrossSegmentRotations)
 {
     auto [writer, subscriptions] = TypeParam::create();

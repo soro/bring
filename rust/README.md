@@ -1,0 +1,51 @@
+# Bring for Rust
+
+Bring provides bounded SPSC queues, SPMC broadcast queues, MPMC work queues,
+and variable-length byte buffers. Move each endpoint to its worker. See the
+[project guide](https://github.com/soro/bring) for examples and design notes.
+
+## Naming configured endpoints
+
+Use `ReaderOf<R>` and `WriterOf<R>` when a worker needs to name an endpoint
+of a configured ring. The SPSC byte rings accept an optional
+`RecordBanking<RECORDS_PER_BANK, BANKS>` policy. The default selects a new
+bank every eight records and cycles through eight banks per segment.
+
+```rust
+use bring::{ReaderOf, WriterOf};
+use bring::buffers::spsc::{CachedRecordBankedSpscByteRing, RecordBanking};
+
+type Feed = CachedRecordBankedSpscByteRing<65536, 4, RecordBanking<4, 8>>;
+
+struct Receiver {
+    input: ReaderOf<Feed>,
+}
+
+fn connect() -> (WriterOf<Feed>, Receiver) {
+    let (writer, input) = Feed::create();
+    (writer, Receiver { input })
+}
+```
+
+## Loom model tests
+
+The `loom` feature selects Loom atomics and shared ownership for the typed SPSC
+and SPMC queues. Construct and use these queues inside a Loom model when the
+feature is enabled. Ordinary application code can panic when it creates a
+queue outside a model.
+
+Cargo combines features requested for the same dependency. Another crate can
+enable `bring/loom` for the entire application even when the application
+requests Bring's default features. Keep Loom in a separate test invocation.
+Use `cargo tree -e features -i bring` in an application to see which dependency
+enabled it.
+
+```sh
+cargo test -p bring
+cargo test -p bring --features loom --test typed_spsc_loom --test typed_spmc_loom
+```
+
+## License
+
+You may use Bring under either the [MIT License](LICENSE-MIT) or the
+[Apache License, Version 2.0](LICENSE-APACHE).

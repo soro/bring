@@ -1,4 +1,5 @@
 use bring::buffers::spmc::{InlineHeaderSpmcByteRing, SizeWeightedSpmcByteRing};
+use bring::{ReaderOf, WriterOf};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -10,8 +11,9 @@ macro_rules! broadcast_tests {
 
             #[test]
             fn late_subscriber_during_fill_sees_no_partial_record() {
-                let (mut writer, subs) = $ring::<66, 2>::create();
-                let mut steady = subs.try_subscribe().unwrap();
+                type Ring = $ring<66, 2>;
+                let (mut writer, subs): (WriterOf<Ring>, _) = Ring::create();
+                let mut steady: ReaderOf<Ring> = subs.try_subscribe().unwrap();
                 for n in 0..8 {
                     assert!(writer.try_write(&[n; 29]));
                     assert!(steady.try_consume(|r| assert_eq!(r, &[n; 29])));

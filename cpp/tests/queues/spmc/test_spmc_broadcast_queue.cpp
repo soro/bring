@@ -1,5 +1,6 @@
 #include "bring/queues/spmc/spmc_broadcast_queue.hpp"
 
+#include "../typed_copy_in.hpp"
 #include "../typed_copy_out.hpp"
 
 #include <array>
@@ -537,6 +538,14 @@ TEST(SpmcConcurrent, RegistrationChurnWithNoPermanentReader)
     producer.join();
     EXPECT_FALSE(failed.load());
     EXPECT_EQ(registered.load(), 1000);
+}
+
+TEST(SpmcCopyIn, ScalarCopyAllowsNontrivialCopyAssignment)
+{
+    auto [writer, subscriptions] = bring::SpmcBroadcastQueue<typed_copy_in::NontrivialCopyAssignment, 8>::create();
+    auto reader = subscriptions.try_subscribe();
+    ASSERT_TRUE(reader);
+    typed_copy_in::check_scalar_copy(writer, *reader);
 }
 
 TEST(SpmcCopyOut, PreservesAdjacentMember)

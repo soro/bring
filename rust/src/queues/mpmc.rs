@@ -6,10 +6,31 @@
 //! contiguous range of tickets certified by their latest scan. Claims are
 //! FIFO; concurrent calls may return in a different order.
 //!
-//! Both variants accept an already-constructed value. The interval between a
-//! successful claim and its completion runs no user code. `Copy` payloads
-//! also permit abandoning endpoints without having to destroy unread slots.
+//! [`Endpoints`] selects automatic rotation. Choose [`MaskedMpmcQueue`] to
+//! reset an empty, quiescent queue on the application's schedule.
+//!
+//! # Configuration
+//!
+//! - `T` is a `Copy` payload. Moving endpoints between threads requires `T: Send`.
+//! - `C` is the power-of-two capacity in items.
+//! - `P` and `N` count producer and consumer endpoints respectively. Both
+//!   must be at least one. Each endpoint has its own completion row.
+//! - `B` is the number of tickets tracked by each completion mask. Choose a
+//!   power of two up to `min(32, C)`, or zero (the default) for that maximum.
+//! - `L`, on the rotating queue, is the epoch length in complete laps of
+//!   `C` tickets per side. Zero (the default) selects the largest number of
+//!   laps representable by the ticket counter and the completion tags.
+//!   Explicit values must fit the same limit.
+//!
+//! # Payload ownership
+//!
+//! Construct each value before calling `try_push` and process it after
+//! `try_pop` returns. A panic in either piece of caller code cannot leave a
+//! ticket unfinished. An abandoned write claim would prevent consumers from
+//! passing that ticket, so neither operation calls user code while holding a
+//! claim. `Copy` payloads also allow endpoints to drop with unread slots.
 
+use crate::{EndpointTypes, ReaderOf, WriterOf};
 use std::cell::UnsafeCell;
 use std::mem::MaybeUninit;
 use std::ptr::NonNull;
@@ -395,53 +416,39 @@ impl<T: Copy, const C: usize, const B: usize, const L: u64, const R: bool>
     }
 }
 
-/// The complete set of move-only endpoints. One writer or reader can be
-/// moved between threads, including in the middle of a completion block.
-pub struct Endpoints<
+/// A work-sharing queue with automatic cursor rotation. Move one endpoint to
+/// each worker. See the [capacity, endpoint counts, block size, and epoch length](self#configuration).
+pub struct RotatingMaskedMpmcQueue<
     T: Copy,
-    const C: usize,
-    const P: usize,
-    const N: usize,
-    const B: usize,
-    const L: u64,
-    const R: bool,
-> {
-    pub writers: [Endpoint<T, C, B, L, R, true>; P],
-    pub readers: [Endpoint<T, C, B, L, R, false>; N],
-}
-
-/// Finite ticket space, with an explicit reset at a synchronized empty point.
-/// Zero block size selects min(32, capacity).
-pub type MaskedMpmcQueue<T, const C: usize, const P: usize, const N: usize, const B: usize = 0> =
-    Endpoints<T, C, P, N, B, 0, false>;
-
-/// Recycles cursor pairs automatically. Zero epoch laps selects the longest
-/// representable epoch. Shorter epochs allow exercising boundary behavior.
-pub type RotatingMaskedMpmcQueue<
-    T,
     const C: usize,
     const P: usize,
     const N: usize,
     const B: usize = 0,
     const L: u64 = 0,
-> = Endpoints<T, C, P, N, B, L, true>;
+> {
+    pub writers: [WriterOf<Self>; P],
+    pub readers: [ReaderOf<Self>; N],
+}
 
-impl<
-    T: Copy,
-    const C: usize,
-    const P: usize,
-    const N: usize,
-    const B: usize,
-    const L: u64,
-    const R: bool,
-> Endpoints<T, C, P, N, B, L, R>
+impl<T: Copy, const C: usize, const P: usize, const N: usize, const B: usize, const L: u64>
+    EndpointTypes for RotatingMaskedMpmcQueue<T, C, P, N, B, L>
 {
-    /// Maximum number of tickets per side before a reset or rotation.
-    pub const TICKET_LIMIT: u64 = Endpoint::<T, C, B, L, R, true>::LIMIT;
+    type Writer = Endpoint<T, C, B, L, true, true>;
+    type Reader = Endpoint<T, C, B, L, true, false>;
+}
+
+/// The default MPMC endpoint bundle rotates automatically.
+pub use RotatingMaskedMpmcQueue as Endpoints;
+
+impl<T: Copy, const C: usize, const P: usize, const N: usize, const B: usize, const L: u64>
+    RotatingMaskedMpmcQueue<T, C, P, N, B, L>
+{
+    /// Maximum number of tickets per side before rotation.
+    pub const TICKET_LIMIT: u64 = Endpoint::<T, C, B, L, true, true>::LIMIT;
 
     pub fn create() -> Self {
-        let state = Arc::new(State::new(P, N, R));
         let _ = Self::TICKET_LIMIT;
+        let state = Arc::new(State::new(P, N, true));
         Self {
             writers: std::array::from_fn(|row| Endpoint::new(&state, row)),
             readers: std::array::from_fn(|row| Endpoint::new(&state, row)),
@@ -449,9 +456,40 @@ impl<
     }
 }
 
-impl<T: Copy, const C: usize, const P: usize, const N: usize, const B: usize>
-    Endpoints<T, C, P, N, B, 0, false>
+/// A work-sharing queue with finite ticket space and an explicit reset at a
+/// synchronized empty point. See the [capacity, endpoint counts, and block size](self#configuration).
+pub struct MaskedMpmcQueue<
+    T: Copy,
+    const C: usize,
+    const P: usize,
+    const N: usize,
+    const B: usize = 0,
+> {
+    pub writers: [WriterOf<Self>; P],
+    pub readers: [ReaderOf<Self>; N],
+}
+
+impl<T: Copy, const C: usize, const P: usize, const N: usize, const B: usize> EndpointTypes
+    for MaskedMpmcQueue<T, C, P, N, B>
 {
+    type Writer = Endpoint<T, C, B, 0, false, true>;
+    type Reader = Endpoint<T, C, B, 0, false, false>;
+}
+
+impl<T: Copy, const C: usize, const P: usize, const N: usize, const B: usize>
+    MaskedMpmcQueue<T, C, P, N, B>
+{
+    /// Maximum number of tickets per side between resets.
+    pub const TICKET_LIMIT: u64 = Endpoint::<T, C, B, 0, false, true>::LIMIT;
+
+    pub fn create() -> Self {
+        let state = Arc::new(State::new(P, N, false));
+        Self {
+            writers: std::array::from_fn(|row| Endpoint::new(&state, row)),
+            readers: std::array::from_fn(|row| Endpoint::new(&state, row)),
+        }
+    }
+
     /// Reset ticket numbers and clear every cached range. Taking `&mut self`
     /// synchronizes access to the returned handles; mixed or incomplete
     /// bundles are rejected without changing their queues.

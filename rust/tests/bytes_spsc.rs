@@ -1,6 +1,7 @@
 use bring::buffers::spsc::{
-    CachedRecordBankedSpscByteRing, Reader, RecordBankedSpscByteRing, Writer,
+    CachedRecordBankedSpscByteRing, Reader, RecordBankedSpscByteRing, RecordBanking, Writer,
 };
+use bring::{ReaderOf, WriterOf};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::thread;
 
@@ -63,13 +64,14 @@ fn callbacks_and_reclamation<const K: usize>(
 
 #[test]
 fn computed_addresses_and_cached_addresses_have_the_same_callback_contract() {
-    type Computed = RecordBankedSpscByteRing<130, 2, 2, 4>;
-    type Cached = CachedRecordBankedSpscByteRing<130, 2, 2, 4>;
+    type Banking = RecordBanking<2, 4>;
+    type Computed = RecordBankedSpscByteRing<130, 2, Banking>;
+    type Cached = CachedRecordBankedSpscByteRing<130, 2, Banking>;
     assert_eq!(Computed::MAX_RECORD_SIZE, 61);
     assert_eq!(Cached::MAX_RECORD_SIZE, 61);
-    let (writer, reader) = Computed::create();
+    let (writer, reader): (WriterOf<Computed>, ReaderOf<Computed>) = Computed::create();
     callbacks_and_reclamation(writer, reader);
-    let (writer, reader) = Cached::create();
+    let (writer, reader): (WriterOf<Cached>, ReaderOf<Cached>) = Cached::create();
     callbacks_and_reclamation(writer, reader);
 }
 
@@ -104,11 +106,11 @@ fn burst_reuse<const B: usize, const K: usize>(
 
 #[test]
 fn variable_bursts_survive_bank_reuse_and_odd_sized_segments() {
-    let (writer, reader) = RecordBankedSpscByteRing::<260, 4, 2, 4>::create();
+    let (writer, reader) = RecordBankedSpscByteRing::<260, 4, RecordBanking<2, 4>>::create();
     burst_reuse(writer, reader);
-    let (writer, reader) = CachedRecordBankedSpscByteRing::<260, 4, 2, 4>::create();
+    let (writer, reader) = CachedRecordBankedSpscByteRing::<260, 4, RecordBanking<2, 4>>::create();
     burst_reuse(writer, reader);
-    let (writer, reader) = CachedRecordBankedSpscByteRing::<260, 4, 2, 1>::create();
+    let (writer, reader) = CachedRecordBankedSpscByteRing::<260, 4, RecordBanking<2, 1>>::create();
     burst_reuse(writer, reader);
 }
 

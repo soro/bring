@@ -38,6 +38,9 @@ Use `clang-mold-release` for optimized builds. A regular CMake configuration als
 works, including `cmake -S cpp -B build/cpp` for C++ alone. Consumers can use the
 `bring::bring` target or installed CMake package. All headers require C++23.
 Use the same `NDEBUG` setting across translation units that include Bring headers.
+Standalone builds enable Bring's tests by default. A parent using CTest and
+`add_subdirectory` can opt in with `BRING_BUILD_TESTS=ON`.
+`BUILD_TESTING=OFF` disables the tests in either configuration.
 
 Keep each endpoint on one thread at a time and synchronize any handoff. Keep
 references, pointers, and spans borrowed from the queue within their callbacks.
@@ -69,8 +72,9 @@ Bring build only needs the library and, when enabled, its correctness tests.
 Use Mojo 1.2.0 and add `mojo/` to the import path. All nine active designs
 are available. Move a writer or reader to its worker, copy a subscription handle
 to admit broadcast readers, or distribute a fixed set of MPMC endpoints.
-Typed writers accept an in-place factory. Byte writers lend the final payload
-to a fill callback. [Mojo API and examples](mojo/README.md)
+Typed queues lend the actual slot through `try_fill_slot` and `try_consume_ref`.
+Typed writers also accept a value-returning factory. Byte writers lend the final
+payload to a fill callback. [Mojo API and examples](mojo/README.md)
 
 ## Rust
 
@@ -84,9 +88,12 @@ assert_eq!(reader.try_pop(), Some(42));
 
 The typed queues accept `Copy` values. A broadcast queue also requires
 `Send + Sync` because several readers can borrow the same value. Move an
-endpoint to its worker. For zero-copy reads, `try_consume` lends the record
-for the duration of a callback. Byte writers can fill an initialized slice
-with `try_write_with`. The MPMC module requires target support for 64-bit atomics.
+endpoint to its worker. Typed SPSC and broadcast readers can borrow an item
+with `try_consume`. Byte writers can fill an initialized slice with
+`try_write_with`. Rust MPMC writers accept an already constructed value with
+`try_push`, and readers take ownership of their copy with `try_pop`. Constructing
+the value before claiming a ticket allows the caller to unwind without leaving
+a hole in the queue. The MPMC module requires target support for 64-bit atomics.
 
 The `SpscQueue` alias selects banked publication. Use `TwoTierSpscQueue` for
 separate exact and completed-block publication cursors.
@@ -96,8 +103,9 @@ cargo test --workspace
 cargo test -p bring --features loom
 ```
 
-The optional `loom` feature instruments the typed SPSC and SPMC queues for
-bounded concurrency tests. Use the default features for ordinary applications.
+The `loom` feature switches typed SPSC and SPMC to model-only synchronization.
+A dependency can enable it for an application through Cargo feature unification.
+Use it in a separate test invocation. [Running the Loom tests](rust/README.md#loom-model-tests)
 
 ## Buck2
 
@@ -110,3 +118,8 @@ buck2 build //:bring //:rust-bring //cpp:header_smoke
 buck2 run //:header_smoke
 buck2 test //:rust-tests
 ```
+
+## License
+
+You may use the original Bring code, documentation, tests and proofs under
+either the MIT License or the Apache License, Version 2.0. [License terms](LICENSE)

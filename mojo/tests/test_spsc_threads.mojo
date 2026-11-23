@@ -1,6 +1,6 @@
 """Publish and reclaim repeatedly with a producer and a consumer on separate CPU threads."""
 
-from std.collections import ImmSpan, MutSpan
+from std.collections import ImmSpan, MutSpan, Span
 from std.ffi import external_call
 from std.os import abort
 
@@ -30,6 +30,21 @@ def write_items[
 
         next += p[].produce_up_to(8, fill)
 
+    # Thirteen-item source spans straddle eight-slot segments and the physical
+    # end of the ring. Retry only the suffix left by a partial publication.
+    var values: Array[UInt64, 13] = {fill = 0}
+    while next < 2 * count:
+        var size = min(len(values), 2 * count - next)
+        for i in range(size):
+            values[i] = UInt64(next + i)
+        var written = 0
+        while written < size:
+            var accepted = p[].write_batch(Span(values)[written:size])
+            if accepted < 0 or accepted > size - written:
+                abort("typed SPSC reported an invalid batch write count")
+            written += accepted
+        next += size
+
 
 def read_items[
     two_tier: Bool
@@ -43,6 +58,20 @@ def read_items[
 
         if p[].try_consume(check):
             expected += 1
+
+    def check_batch(items: ImmSpan[UInt64, _]) {mut expected}:
+        for item in items:
+            if item != UInt64(expected):
+                abort("typed SPSC returned a batch out of sequence")
+            expected += 1
+
+    # A nineteen-item borrow can reclaim multiple segments in one call.
+    while expected < 2 * count:
+        var start = expected
+        var maximum = min(19, 2 * count - start)
+        var consumed = p[].consume_batch(maximum, check_batch)
+        if consumed != expected - start or consumed > maximum:
+            abort("typed SPSC read count disagrees with its borrowed span")
 
 
 def write_records[

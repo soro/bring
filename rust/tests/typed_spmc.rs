@@ -1,14 +1,16 @@
 #![cfg(not(feature = "loom"))]
 
 use bring::queues::spmc::SpmcBroadcastQueue;
+use bring::{ReaderOf, WriterOf};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc;
 use std::thread;
 
 #[test]
 fn joins_at_live_tail_even_when_it_is_exactly_at_a_segment_boundary() {
-    let (mut w, joins) = SpmcBroadcastQueue::<usize, 8, 2, 2>::create();
-    let mut first = joins.try_subscribe().unwrap();
+    type Queue = SpmcBroadcastQueue<usize, 8, 2, 2>;
+    let (mut w, joins): (WriterOf<Queue>, _) = Queue::create();
+    let mut first: ReaderOf<Queue> = joins.try_subscribe().unwrap();
     assert_eq!(w.write_batch(&[0, 1, 2, 3, 4]), 4);
     let mut late = joins.try_subscribe().unwrap();
     assert_eq!(late.try_pop(), None);

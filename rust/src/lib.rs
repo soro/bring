@@ -7,8 +7,10 @@
 //!
 //! ```
 //! # #[cfg(not(feature = "loom"))] {
+//! use bring::{ReaderOf, WriterOf};
 //! use bring::queues::spsc::SpscQueue;
-//! let (mut writer, mut reader) = SpscQueue::<u64, 1024>::create();
+//! type Queue = SpscQueue<u64, 1024>;
+//! let (mut writer, mut reader): (WriterOf<Queue>, ReaderOf<Queue>) = Queue::create();
 //! assert_eq!(writer.try_push(42), Ok(()));
 //! assert_eq!(reader.try_consume(|item| *item), Some(42));
 //! # }
@@ -27,12 +29,15 @@
 //! assert!(b.try_consume(|record| assert_eq!(record, b"tick")));
 //! ```
 //!
-//! In a work-sharing queue, one reader claims each item.
+//! In an MPMC work-sharing queue, one reader claims each item. `Endpoints`
+//! selects automatic rotation. Construct the value before pushing and process
+//! the returned value after popping. A panic in that caller code leaves no
+//! outstanding ticket.
 //!
 //! ```
 //! # #[cfg(target_has_atomic = "64")] {
-//! use bring::queues::mpmc::{RotatingMaskedMpmcQueue, TryPopError};
-//! let mut q = RotatingMaskedMpmcQueue::<u32, 1024, 2, 2>::create();
+//! use bring::queues::mpmc::{Endpoints, TryPopError};
+//! let mut q = Endpoints::<u32, 1024, 2, 2>::create();
 //! assert_eq!(q.writers[0].try_push(7), Ok(()));
 //! assert_eq!(q.readers[1].try_pop(), Ok(7));
 //! assert_eq!(q.readers[0].try_pop(), Err(TryPopError::Unavailable));
@@ -54,3 +59,18 @@ pub mod buffers {
     pub mod spmc;
     pub mod spsc;
 }
+
+/// The individual endpoints of a configured queue or byte ring.
+pub trait EndpointTypes {
+    /// An endpoint that publishes to the ring.
+    type Writer;
+    /// An endpoint that consumes from the ring.
+    type Reader;
+}
+
+/// The writer type for a configured ring. For MPMC this is one producer.
+pub type WriterOf<R> = <R as EndpointTypes>::Writer;
+
+/// The reader type for a configured ring. For broadcast this is a subscribed
+/// reader, and for MPMC it is one consumer.
+pub type ReaderOf<R> = <R as EndpointTypes>::Reader;

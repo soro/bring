@@ -6,7 +6,13 @@ from std.sys import size_of
 from std.traits import IsTriviallyCopyable, IsTriviallyDeinitable
 
 from bring._pins import BroadcastEndpoints, SegmentPins
-from bring.queues._storage import WriteBatch, _Publication, _Storage
+from bring.queues._storage import (
+    WriteBatch,
+    _Publication,
+    _Storage,
+    _fill_slot,
+    _inspect_slot,
+)
 
 
 struct _State[T: Copyable & Deinitable](Movable):
@@ -72,14 +78,24 @@ struct _Writer[
         )
 
     def try_emplace(mut self, make: Some[def() -> Self.T]) -> Bool:
-        """Construct at the final address. A pinned destination skips the factory.
-        """
+        """Invoke the factory when a slot is available, then publish its value."""
         if not self._prepare():
             return False
         var index = Int(self._pos & UInt64(Self.capacity - 1))
         self._state.ptr()[].data.exclusive_slot(index).unsafe_write(
             init_with=make
         )
+        self._publish(1)
+        return True
+
+    def try_fill_slot(
+        mut self, fill: Some[def(mut Self.T)]
+    ) -> Bool where conforms_to(Self.T, Defaultable):
+        """Lend the default-initialized slot to fill, then publish to readers."""
+        if not self._prepare():
+            return False
+        var index = Int(self._pos & UInt64(Self.capacity - 1))
+        _fill_slot(self._state.ptr()[].data.exclusive_slot(index), fill)
         self._publish(1)
         return True
 
@@ -175,11 +191,20 @@ struct _Reader[
         return True
 
     def try_consume(mut self, consume: Some[def(Self.T)]) -> Bool:
-        """Borrow a shared record while its segment remains pinned."""
+        """Inspect a shared record while its segment remains pinned."""
+        def visit[o: ImmOrigin](ref[o] value: Self.T) {imm consume}:
+            consume(value)
+
+        return self.try_consume_ref(visit)
+
+    def try_consume_ref[F: def[o: ImmOrigin](ref[o] Self.T)](
+        mut self, inspect: F
+    ) -> Bool:
+        """Lend an immutable slot reference under the reader's segment pin."""
         if not self._prepare():
             return False
         var index = Int(self._pos & UInt64(Self.capacity - 1))
-        consume(self._state.ptr()[].data.slot(index)[])
+        _inspect_slot(self._state.ptr()[].data.slot(index).as_imm(), inspect)
         self._pos += 1
         return True
 

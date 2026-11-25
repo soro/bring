@@ -1,4 +1,15 @@
-"""Bounded MPMC work queues with one completion-mask row per endpoint."""
+"""Bounded MPMC work queues with one completion-mask row per endpoint.
+
+Call `create()` and move an endpoint from `writers` or `readers` to each
+worker. Exactly one reader claims each published item. A writer can copy a
+value with `try_push`, call a factory with `try_emplace`, or fill a
+default-initialized slot with `try_fill_slot`. A reader can take the value
+with `try_pop`, inspect it with `try_consume`, or borrow the slot itself with
+`try_consume_ref`.
+Callbacks run after a successful claim and must return before the endpoint
+can finish that ticket. `try_pop` returns an optional. The other operations
+report the result with `MpmcStatus`.
+"""
 
 from std.atomic import Atomic
 from std.bit import count_trailing_zeros
@@ -15,9 +26,13 @@ struct MpmcStatus(Equatable, TrivialRegisterPassable):
 
     var _code: UInt8
     comptime SUCCESS = Self(0)
+    """The endpoint completed its operation."""
     comptime UNAVAILABLE = Self(1)
+    """The required slot or the next ticket interval is not ready."""
     comptime CONTENDED = Self(2)
+    """Retry after competition for a claim or a ticket-interval handoff."""
     comptime EXHAUSTED = Self(3)
+    """The endpoint of a manually reset queue reached its ticket limit."""
 
 
 @align(64)
@@ -421,6 +436,19 @@ comptime MaskedMpmcQueue[
     readers: Int,
     block: Int = min(32, capacity),
 ] = _MaskedQueue[T, capacity, writers, readers, block, 0, False]
+"""A work-sharing queue with a finite ticket interval and caller-scheduled reset.
+
+To call `try_reset_quiescent()`, drain the queue, synchronize with every worker,
+and return every endpoint to its original queue.
+
+Parameters:
+    T: Trivially copyable and trivially deinitializable payload type.
+    capacity: Number of slots, a positive power of two.
+    writers: Number of producer endpoints, at least one.
+    readers: Number of consumer endpoints, at least one.
+    block: Slots tracked by a completion mask, a power of two from one
+        through `min(32, capacity)`.
+"""
 
 
 comptime RotatingMaskedMpmcQueue[
@@ -431,3 +459,18 @@ comptime RotatingMaskedMpmcQueue[
     block: Int = min(32, capacity),
     epoch_laps: Int = 0,
 ] = _MaskedQueue[T, capacity, writers, readers, block, epoch_laps, True]
+"""A work-sharing queue that rotates its ticket cursors automatically.
+
+After readers release the final lap, the next interval uses a fresh cursor
+pair. Each endpoint adopts the active pair when it next needs tickets.
+
+Parameters:
+    T: Trivially copyable and trivially deinitializable payload type.
+    capacity: Number of slots, a positive power of two.
+    writers: Number of producer endpoints, at least one.
+    readers: Number of consumer endpoints, at least one.
+    block: Slots tracked by a completion mask, a power of two from one
+        through `min(32, capacity)`.
+    epoch_laps: Complete queue laps per ticket interval. Zero selects the
+        largest representable interval.
+"""

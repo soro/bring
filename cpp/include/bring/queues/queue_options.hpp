@@ -4,14 +4,19 @@
 #include <bit>
 #include <cstddef>
 
+/// Bounded queues and variable-length byte rings.
 namespace bring
 {
 
+/// Compile-time layout options for the typed SPSC and SPMC queues.
 struct QueueOptions
 {
-    // Zero selects the queue's default. Publication blocks are measured in items.
+    /// Power of two between two and capacity. Zero selects the smaller of four and capacity.
     std::size_t reclamation_segments = 0;
+    /// Power-of-two block length in items, up to one segment. Zero selects up to
+    /// 64 items for SPSC or eight for broadcast, capped at the segment length.
     std::size_t publication_block = 0;
+    /// Power-of-two cache-line size in bytes used to isolate shared control variables.
     std::size_t cache_line_size = 64;
 };
 

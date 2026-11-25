@@ -18,12 +18,17 @@
 
 namespace bring
 {
-// One writer and one thread per reader. Copyable Subscriptions handles may be
-// used concurrently. Each successful subscription starts at a committed tail
-// observed during registration and receives every subsequent record in order.
-// A slow reader can prevent reuse. Retry failed operations with caller-chosen
-// waiting. Callback spans expire on return. Do not reenter, move, reset or
-// destroy an endpoint from its callback.
+/// Lossless broadcast of packed variable-length records. The writer publishes the end
+/// of each frame to a cache-line bank selected by the sizes of the preceding frames.
+///
+/// A reader starts at a committed tail observed during registration and receives every
+/// subsequent record in order while subscribed. A slow reader can prevent segment reuse.
+/// Move each endpoint to one worker and synchronize handoff while idle. Wait until a
+/// callback returns before operating on, moving, resetting or destroying its endpoint.
+///
+/// @tparam CapacityBytes Logical frame storage in bytes, divided equally among the segments.
+/// @tparam SegmentCount Number of segments. Use a power of two of at least two. Each segment
+/// must hold a four-byte header and be smaller than UINT32_MAX bytes.
 template <std::size_t CapacityBytes, std::size_t SegmentCount> class SizeWeightedSpmcByteRing
 {
     using Offset = std::uint32_t;
@@ -34,9 +39,12 @@ template <std::size_t CapacityBytes, std::size_t SegmentCount> class SizeWeighte
     static_assert(std::atomic<Offset>::is_always_lock_free && std::atomic<std::size_t>::is_always_lock_free);
 
   public:
+    /// Logical capacity in bytes, including frame headers.
     static constexpr std::size_t capacity = CapacityBytes;
+    /// Logical capacity of one segment in bytes.
     static constexpr std::size_t segment_size = CapacityBytes / SegmentCount;
     static_assert(segment_size >= sizeof(Offset) && segment_size < std::numeric_limits<Offset>::max());
+    /// Largest payload in bytes that fits in a single segment after the four-byte header.
     static constexpr std::size_t max_record_size = segment_size - sizeof(Offset);
     SizeWeightedSpmcByteRing() = delete;
 
@@ -155,6 +163,7 @@ template <std::size_t CapacityBytes, std::size_t SegmentCount> class SizeWeighte
     }
 
   public:
+    /// The sole writer. Each successful write publishes one complete record.
     class alignas(line_size) Writer
     {
         friend class SizeWeightedSpmcByteRing;
@@ -185,7 +194,9 @@ template <std::size_t CapacityBytes, std::size_t SegmentCount> class SizeWeighte
         Writer(Writer &&) noexcept = default;
         Writer &operator=(Writer &&) noexcept = default;
 
-        // fill must initialize the entire payload before returning.
+        /// Lend size bytes to fill. The callback initializes the entire payload and its
+        /// borrow ends on return. If the record is too large or space is unavailable,
+        /// return false without calling fill. A zero-length record is valid.
         template <typename F>
             requires std::is_nothrow_invocable_v<F, std::span<std::byte>>
         [[nodiscard]] bool try_write(std::size_t size, F &&fill) noexcept
@@ -207,8 +218,9 @@ template <std::size_t CapacityBytes, std::size_t SegmentCount> class SizeWeighte
             return true;
         }
 
-        // Copy one complete record. Source bytes must stay readable and stable
-        // through the call and must not overlap the destination payload.
+        /// Copy one complete record. Source bytes must stay readable and stable
+        /// through the call and must be disjoint from the destination payload.
+        /// Returns false if the record is too large or space is unavailable.
         [[nodiscard]] bool try_write(std::span<const std::byte> bytes) noexcept
         {
             return try_write(bytes.size(), [bytes](std::span<std::byte> out) noexcept
@@ -220,6 +232,7 @@ template <std::size_t CapacityBytes, std::size_t SegmentCount> class SizeWeighte
     };
 
     class Subscriptions;
+    /// One move-only subscription. Destruction or reset releases its segment pin.
     class alignas(line_size) Reader
     {
         friend class Subscriptions;
@@ -280,12 +293,15 @@ template <std::size_t CapacityBytes, std::size_t SegmentCount> class SizeWeighte
         {
             unpin();
         }
+        /// Unsubscribe and release the current segment. Assign a new reader before consuming again.
         void reset() noexcept
         {
             unpin();
             state_.reset();
         }
 
+        /// Lend the next payload to consume for the duration of the callback.
+        /// Returns false without calling consume if no record is available.
         template <typename F>
             requires std::is_nothrow_invocable_v<F, std::span<const std::byte>>
         [[nodiscard]] bool try_consume(F &&consume) noexcept
@@ -303,6 +319,7 @@ template <std::size_t CapacityBytes, std::size_t SegmentCount> class SizeWeighte
         }
     };
 
+    /// Copyable registration handle. Several threads may subscribe concurrently.
     class Subscriptions
     {
         friend class SizeWeightedSpmcByteRing;
@@ -311,6 +328,8 @@ template <std::size_t CapacityBytes, std::size_t SegmentCount> class SizeWeighte
         explicit Subscriptions(std::shared_ptr<State> state) noexcept : state_(std::move(state)) {}
 
       public:
+        /// Join at the committed tail observed during this call. An empty optional means
+        /// registration failed, for example during segment handoff or another registration.
         [[nodiscard]] std::optional<Reader> try_subscribe() const noexcept
         {
             assert(state_);
@@ -347,12 +366,14 @@ template <std::size_t CapacityBytes, std::size_t SegmentCount> class SizeWeighte
         }
     };
 
+    /// The writer and its copyable registration handle.
     struct Endpoints
     {
-        Writer writer;
-        Subscriptions subscriptions;
+        Writer writer; ///< The sole producer.
+        Subscriptions subscriptions; ///< Admits new readers at the current tail.
     };
 
+    /// Allocate an empty byte ring and return its writer and subscription handle.
     [[nodiscard]] static Endpoints create()
     {
         auto state = std::make_shared_for_overwrite<State>();

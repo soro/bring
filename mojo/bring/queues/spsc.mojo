@@ -1,4 +1,10 @@
-"""Bounded fixed-size queues for one producer and one consumer."""
+"""Bounded fixed-size queues for one producer and one consumer.
+
+Both factories return a `writer` and a `reader`. The `produce_up_to`
+callback can append items to its `WriteBatch` with `push` or `try_emplace`.
+For a synchronous foreign write, initialize at most `remaining()` items at
+`unsafe_spare_ptr()` and call `unsafe_advance(count)` with the number written.
+"""
 
 from std.collections import ImmSpan, Span
 from std.memory import ArcPointer, unsafe_destroy_n, unsafe_uninit_copy_n
@@ -19,6 +25,15 @@ from ._storage import (
 struct SpscWriter[
     T: Copyable & Deinitable, capacity: Int, block: Int, two_tier: Bool = False
 ](Movable):
+    """The unique writer returned by a typed SPSC queue's `create()`.
+
+    Parameters:
+        T: Trivially copyable and trivially deinitializable payload type.
+        capacity: Number of slots in the ring.
+        block: Number of slots in a publication block.
+        two_tier: Whether the queue publishes exact and completed-block positions.
+    """
+
     comptime _publication = _Publication[
         Self.capacity, Self.block, Self.two_tier
     ]
@@ -26,6 +41,7 @@ struct SpscWriter[
     var _pos: UInt64
     var _limit: UInt64
 
+    @doc_hidden
     def __init__(
         out self, var owner: ArcPointer[_Storage[Self.T]], start: UInt64
     ):
@@ -50,7 +66,14 @@ struct SpscWriter[
         Self._publication.publish(self._owner.ptr()[], start, self._pos, count)
 
     def try_emplace(mut self, make: Some[def() -> Self.T]) -> Bool:
-        """Invoke the factory when a slot is available, then publish its value."""
+        """Construct and publish one value when a slot is available.
+
+        Args:
+            make: Non-raising factory invoked only after obtaining a slot.
+
+        Returns:
+            True if the factory ran and its value was published.
+        """
         if not self._prepare():
             return False
         var index = Int(self._pos & UInt64(Self.capacity - 1))
@@ -62,7 +85,14 @@ struct SpscWriter[
     def try_fill_slot(
         mut self, fill: Some[def(mut Self.T)]
     ) -> Bool where conforms_to(Self.T, Defaultable):
-        """Lend the default-initialized slot to fill, then publish it."""
+        """Lend a default-initialized slot, then publish it on return.
+
+        Args:
+            fill: Non-raising callback that may modify the slot during this call.
+
+        Returns:
+            True if a slot was available and the callback ran.
+        """
         if not self._prepare():
             return False
         var index = Int(self._pos & UInt64(Self.capacity - 1))
@@ -71,6 +101,14 @@ struct SpscWriter[
         return True
 
     def try_push(mut self, value: Self.T) -> Bool:
+        """Publish a copy of an existing value.
+
+        Args:
+            value: Item to copy into the next slot.
+
+        Returns:
+            True if the copy was published.
+        """
         return self.try_emplace(lambda () -> Self.T: value.copy())
 
     def produce_up_to(
@@ -78,7 +116,16 @@ struct SpscWriter[
         maximum: Int,
         fill: Some[def[o: MutOrigin](mut SpscBatch[Self.T, o])],
     ) -> Int:
-        """Offer one contiguous span and publish only its initialized prefix."""
+        """Offer contiguous slots up to the physical ring end.
+
+        Args:
+            maximum: Maximum number of slots to offer.
+            fill: Callback that initializes a prefix through the batch.
+
+        Returns:
+            Number published. A nonpositive maximum or a full queue skips the
+            callback and returns zero.
+        """
         if maximum <= 0 or not self._prepare():
             return 0
         var start = self._pos
@@ -95,7 +142,14 @@ struct SpscWriter[
         return count
 
     def write_batch(mut self, values: ImmSpan[Self.T, _]) -> Int:
-        """Copy the contiguous prefix that fits and return the number published."""
+        """Copy the prefix that fits before the physical ring end.
+
+        Args:
+            values: Initialized source items.
+
+        Returns:
+            Number published. Retry with the remaining suffix for a partial write.
+        """
         if len(values) == 0 or not self._prepare():
             return 0
         var start = self._pos
@@ -129,6 +183,16 @@ struct SpscReader[
     block: Int,
     two_tier: Bool = False,
 ](Movable):
+    """The unique reader returned by a typed SPSC queue's `create()`.
+
+    Parameters:
+        T: Trivially copyable and trivially deinitializable payload type.
+        capacity: Number of slots in the ring.
+        segments: Number of equal segments released independently for reuse.
+        block: Number of slots in a publication block.
+        two_tier: Whether the queue publishes exact and completed-block positions.
+    """
+
     comptime _publication = _Publication[
         Self.capacity, Self.block, Self.two_tier
     ]
@@ -137,6 +201,7 @@ struct SpscReader[
     var _pos: UInt64
     var _window: _ReadWindow
 
+    @doc_hidden
     def __init__(
         out self, var owner: ArcPointer[_Storage[Self.T]], start: UInt64
     ):
@@ -152,6 +217,10 @@ struct SpscReader[
             segment_end += UInt64(Self._segment_size)
 
     def release(mut self):
+        """Make a just-completed segment reusable before the next read attempt.
+
+        Calling this within a partly consumed segment has no effect.
+        """
         Self._release(self._owner.ptr()[], self._pos, self._window.segment_end)
 
     @staticmethod
@@ -170,6 +239,11 @@ struct SpscReader[
         return True
 
     def try_pop(mut self) -> Optional[Self.T]:
+        """Take the next published value.
+
+        Returns:
+            The item if one is available, otherwise None.
+        """
         if self._pos == self._window.limit and not Self._refresh(
             self._owner.ptr()[], self._pos, self._window
         ):
@@ -181,6 +255,15 @@ struct SpscReader[
         return {value^}
 
     def try_consume(mut self, consume: Some[def(Self.T)]) -> Bool:
+        """Consume one published item through a callback.
+
+        Args:
+            consume: Non-raising callback receiving the value. Use
+                `try_consume_ref` when the address of the actual slot matters.
+
+        Returns:
+            True if an item was available and the callback ran.
+        """
         def visit[o: ImmOrigin](ref[o] value: Self.T) {imm consume}:
             consume(value)
 
@@ -189,7 +272,17 @@ struct SpscReader[
     def try_consume_ref[F: def[o: ImmOrigin](ref[o] Self.T)](
         mut self, inspect: F
     ) -> Bool:
-        """Lend an immutable reference to the slot until inspect returns."""
+        """Lend an immutable reference to the next published slot.
+
+        Parameters:
+            F: Callback accepting an immutable reference scoped to the call.
+
+        Args:
+            inspect: Non-raising callback invoked while the slot is reserved.
+
+        Returns:
+            True if an item was available and the callback ran.
+        """
         if self._pos == self._window.limit and not Self._refresh(
             self._owner.ptr()[], self._pos, self._window
         ):
@@ -204,7 +297,19 @@ struct SpscReader[
     def consume_batch[
         F: def[o: ImmOrigin](ImmSpan[Self.T, o])
     ](mut self, maximum: Int, consume: F) -> Int:
-        """Lend a contiguous published prefix and release completed segments on return."""
+        """Lend a contiguous published prefix and release completed segments on return.
+
+        Parameters:
+            F: Callback accepting an immutable span scoped to the call.
+
+        Args:
+            maximum: Maximum number of items to consume.
+            consume: Non-raising callback receiving the available prefix.
+
+        Returns:
+            Number consumed. A nonpositive maximum or an empty queue skips
+            the callback and returns zero.
+        """
         if maximum <= 0:
             return 0
         var start = self._pos
@@ -301,6 +406,16 @@ comptime BankedSpscQueue[
     segments: Int = min(capacity, 4),
     block: Int = min(64, capacity // segments),
 ] = _SpscQueue[T, capacity, segments, block, False]
+"""SPSC queue that rotates publication across cache lines by block.
+
+Call `create()` to obtain the sole `SpscWriter` and `SpscReader`.
+
+Parameters:
+    T: Trivially copyable and trivially deinitializable payload type.
+    capacity: Power-of-two slot count, at least two.
+    segments: Power-of-two reclamation segment count, from two through capacity.
+    block: Power-of-two slots per publication block, at most one segment.
+"""
 
 
 comptime TwoTierSpscQueue[
@@ -309,3 +424,13 @@ comptime TwoTierSpscQueue[
     segments: Int = min(capacity, 4),
     block: Int = min(64, capacity // segments),
 ] = _SpscQueue[T, capacity, segments, block, True]
+"""SPSC queue with separate exact and completed-block publication positions.
+
+Call `create()` to obtain the sole `SpscWriter` and `SpscReader`.
+
+Parameters:
+    T: Trivially copyable and trivially deinitializable payload type.
+    capacity: Power-of-two slot count, at least two.
+    segments: Power-of-two reclamation segment count, from two through capacity.
+    block: Power-of-two slots per coarse publication, at most one segment.
+"""

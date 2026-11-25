@@ -1,30 +1,38 @@
 # bring
 
-Bring provides bounded queues and byte buffers in C++23, Rust and Mojo.
-Queues transfer fixed-size values. Byte buffers transfer variable-length records
-and let callers fill or borrow the payload in place.
+Bring provides bounded queues for fixed-size values and ring buffers for
+variable-length records in C++23, Rust and Mojo. Choose a structure by who
+writes each item and who needs to receive it.
 
 | Use case | Fixed-size queues | Variable-length byte buffers |
 | --- | --- | --- |
-| One writer, one reader (SPSC) | [Banked and two-tier publication](docs/queues/spsc/README.md) | [Record banking with computed or cached segment addresses](docs/buffers/spsc/README.md) |
-| One writer, each subscriber receives every record (SPMC broadcast) | [`SpmcBroadcastQueue`](docs/queues/spmc/README.md) | [Size-weighted banking and inline headers](docs/buffers/spmc/README.md) |
-| Multiple producers, each item goes to one consumer (MPMC work sharing) | [Automatic ticket rotation](docs/queues/mpmc/README.md) or [caller-scheduled reset](docs/queues/mpmc/masked.md) | |
+| One writer, one reader (SPSC) | [`BankedSpscQueue` and `TwoTierSpscQueue`](docs/queues/spsc/README.md) | [`RecordBankedSpscByteRing` and `CachedRecordBankedSpscByteRing`](docs/buffers/spsc/README.md) |
+| One writer, each subscriber receives every item after joining (SPMC broadcast) | [`SpmcBroadcastQueue`](docs/queues/spmc/README.md) | [`SizeWeightedSpmcByteRing` and `InlineHeaderSpmcByteRing`](docs/buffers/spmc/README.md) |
+| Multiple writers and readers, one reader per item (MPMC work sharing) | [`RotatingMaskedMpmcQueue` (automatic rollover)](docs/queues/mpmc/README.md) or [`MaskedMpmcQueue` (caller-scheduled reset)](docs/queues/mpmc/masked.md) | — |
 
-In the broadcast byte buffers, `SizeWeightedSpmcByteRing` packs frames tightly.
-It rotates publication across cache lines more frequently for large records, and a
-reader can consume several frames after acquiring one published end.
-`InlineHeaderSpmcByteRing` publishes each frame through its aligned length word.
-Inline led the primary tiny-record workloads, while size-weighted banking led
-the 508-byte and mixed workloads with readers padded to their own writer’s
-successful instruction count plus one. [Benchmark results](https://github.com/soro/bring/blob/2965b5064063703e2e312ee8b3b671676fc28750/docs/benchmarks/results/2026-11-21-spmc-byte-publication/README.md)
+The SPSC queues reduce traffic on shared cache lines. A reader loads the
+writer's published position, then consumes items up to that position using
+its own cursor. The banked queue rotates publication across cache lines.
+The two-tier queue has a separate cursor for completed blocks, which a reader
+checks first. Both publish each successful scalar write before returning,
+even if the writer stops halfway through a block. MPMC readers can also
+discover a range of ready items at once, then claim individual tickets.
 
-## Layout
+The byte rings let the writer fill a record in place and readers borrow its
+payload. In broadcast mode, a subscriber can hold up the writer when the
+writer needs to reuse a segment that the subscriber still holds.
 
-The [C++ headers](cpp/include/bring/), [Rust crate](rust/src/) and
-[Mojo package](mojo/bring/) group implementations by use case. Each language
-has its own correctness tests. The [design guides](docs/) describe the shared protocols.
-The [SPSC proofs](proofs/README.md) model banked publication and segment
-reclamation under release/acquire memory ordering.
+## API reference
+
+| Language | Where to start |
+| --- | --- |
+| C++23 | [C++ reference and Doxygen build instructions](cpp/README.md). Generate HTML for the public types and their endpoint methods. |
+| Rust | [Rust API reference](rust/README.md#api-reference). Run `cargo doc -p bring --no-deps --open` from the repository root. |
+| Mojo | [Mojo API reference and examples](mojo/README.md#api-reference). The guide covers the endpoint methods and explains how to generate the compiler's JSON reference. |
+
+The design guides in the table above explain the algorithms shared by the
+three languages. The [SPSC proofs](proofs/README.md) model banked publication
+and segment reclamation under release/acquire memory ordering.
 
 ## C++
 
@@ -59,23 +67,6 @@ if (writer.try_write(42)) {
 }
 ```
 
-## Benchmarks
-
-The independent `bring-bench` project contains the workloads, external adapters,
-instruction-count probes, padding calibrator and published measurements for
-C++ and Rust. Its `deps/bring` submodule selects the library revision. A normal
-Bring build only needs the library and, when enabled, its correctness tests.
-[Benchmark repository](https://github.com/soro/bring-benchmarks)
-
-## Mojo
-
-Use Mojo 1.2.0 and add `mojo/` to the import path. All nine active designs
-are available. Move a writer or reader to its worker, copy a subscription handle
-to admit broadcast readers, or distribute a fixed set of MPMC endpoints.
-Typed queues lend the actual slot through `try_fill_slot` and `try_consume_ref`.
-Typed writers also accept a value-returning factory. Byte writers lend the final
-payload to a fill callback. [Mojo API and examples](mojo/README.md)
-
 ## Rust
 
 ```rust
@@ -106,6 +97,26 @@ cargo test -p bring --features loom
 The `loom` feature switches typed SPSC and SPMC to model-only synchronization.
 A dependency can enable it for an application through Cargo feature unification.
 Use it in a separate test invocation. [Running the Loom tests](rust/README.md#loom-model-tests)
+
+## Mojo
+
+Use Mojo 1.2.0 and add `mojo/` to the import path. Move a writer or reader to
+its worker, copy a subscription handle to admit broadcast readers, or distribute
+a fixed set of MPMC endpoints. Typed queues lend the slot through
+`try_fill_slot` and `try_consume_ref`. Typed writers also accept a
+value-returning factory. Byte writers lend the final payload to a fill callback.
+[Mojo examples](mojo/README.md)
+
+## Benchmarks
+
+The independent `bring-bench` project contains the workloads, external
+adapters, instruction-count probes and published measurements for C++ and Rust.
+Its `deps/bring` submodule pins the library revision. [Benchmark repository](https://github.com/soro/bring-benchmarks)
+
+For example, in the broadcast byte-ring comparison, inline headers led on
+tiny records. Size-weighted banking led on 508-byte and mixed-size records
+when reader work was padded to the writer's successful instruction count plus
+one. [Workloads, padding and results](https://github.com/soro/bring/blob/2965b5064063703e2e312ee8b3b671676fc28750/docs/benchmarks/results/2026-11-21-spmc-byte-publication/README.md)
 
 ## Buck2
 

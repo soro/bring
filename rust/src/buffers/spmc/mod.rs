@@ -18,37 +18,68 @@
 //! four bytes and fewer than `u32::MAX` bytes. The largest payload fits in an
 //! empty segment and is `BYTES / SEGMENTS - 4` bytes. Inline headers also
 //! require alignment padding and space for a sentinel outside the logical capacity.
+//! Both ring types expose these byte counts as `CAPACITY`, `SEGMENT_SIZE`,
+//! and `MAX_RECORD_SIZE`.
+//!
+//! # Endpoint operations
+//!
+//! Both ring types provide the same operations. Call `Ring::create()` on the
+//! chosen type to obtain the only writer and a cloneable subscription handle.
+//!
+//! | Operation | Effect |
+//! | --- | --- |
+//! | `subscriptions.try_subscribe()` | Returns `Some(reader)` starting at the current committed tail. A failed registration returns `None` and can be retried. |
+//! | `writer.try_write(&[u8])` | Copies and publishes one record. Returns `false` if the record is too large or a subscriber prevents segment reuse. |
+//! | `writer.try_write_with(len, fill)` | Lends `len` writable bytes to `fill` and publishes on return. On failure it returns `false` without invoking `fill`. |
+//! | `reader.try_consume(consume)` | Lends the next record as a byte slice and advances this reader when the callback returns. Returns `false` when no record is visible. |
+//!
+//! ```
+//! use bring::buffers::spmc::SizeWeightedSpmcByteRing;
+//! type Feed = SizeWeightedSpmcByteRing<4096, 4>;
+//! let (mut writer, subscriptions) = Feed::create();
+//! let mut reader = subscriptions.try_subscribe().unwrap();
+//! assert!(writer.try_write(b"quote"));
+//! assert!(reader.try_consume(|record| assert_eq!(record, b"quote")));
+//! ```
 
 mod arena;
 mod engine;
 mod publication;
 
 /// Packed variable-length frames. Eight banks are selected by a size-weighted record counter.
-/// See the [byte capacity and segment count](self#configuration).
+/// See the [byte capacity and segment count](self#configuration) and
+/// [endpoint operations](self#endpoint-operations).
 pub type SizeWeightedSpmcByteRing<const BYTES: usize, const SEGMENTS: usize> =
     engine::Ring<BYTES, SEGMENTS, publication::SizeWeighted>;
 
 /// Four-byte-aligned frames that publish a length directly in each header.
-/// See the [byte capacity and segment count](self#configuration).
+/// See the [byte capacity and segment count](self#configuration) and
+/// [endpoint operations](self#endpoint-operations).
 pub type InlineHeaderSpmcByteRing<const BYTES: usize, const SEGMENTS: usize> =
     engine::Ring<BYTES, SEGMENTS, publication::InlineHeader>;
 
 /// Endpoint types returned by [`SizeWeightedSpmcByteRing`].
 pub mod size_weighted {
+    /// Publishes packed frames with [`try_write` or `try_write_with`](super#endpoint-operations).
     pub type Writer<const B: usize, const S: usize> =
         super::engine::Writer<B, S, super::publication::SizeWeighted>;
+    /// Borrows packed frames in order with [`try_consume`](super#endpoint-operations).
     pub type Reader<const B: usize, const S: usize> =
         super::engine::Reader<B, S, super::publication::SizeWeighted>;
+    /// Registers readers at the committed tail with [`try_subscribe`](super#endpoint-operations).
     pub type Subscriptions<const B: usize, const S: usize> =
         super::engine::Subscriptions<B, S, super::publication::SizeWeighted>;
 }
 
 /// Endpoint types returned by [`InlineHeaderSpmcByteRing`].
 pub mod inline_header {
+    /// Publishes frames through their headers with [`try_write` or `try_write_with`](super#endpoint-operations).
     pub type Writer<const B: usize, const S: usize> =
         super::engine::Writer<B, S, super::publication::InlineHeader>;
+    /// Borrows frames in order with [`try_consume`](super#endpoint-operations).
     pub type Reader<const B: usize, const S: usize> =
         super::engine::Reader<B, S, super::publication::InlineHeader>;
+    /// Registers readers at the committed tail with [`try_subscribe`](super#endpoint-operations).
     pub type Subscriptions<const B: usize, const S: usize> =
         super::engine::Subscriptions<B, S, super::publication::InlineHeader>;
 }

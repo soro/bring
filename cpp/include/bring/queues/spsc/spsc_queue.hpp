@@ -6,7 +6,7 @@
 namespace bring
 {
 
-// The original public name selects banked publication.
+/// Default SPSC queue. See BankedSpscQueue for the factory and endpoint operations.
 template <typename T, std::size_t Capacity, QueueOptions Options = {}>
 using SpscQueue = BankedSpscQueue<T, Capacity, Options>;
 

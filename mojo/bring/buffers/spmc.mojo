@@ -1,4 +1,13 @@
-"""Single-writer broadcast rings for contiguous, variable-length byte records."""
+"""Single-writer broadcast rings for contiguous, variable-length byte records.
+
+Call `create()` for a writer and a copyable subscription handle.
+`subscriptions.try_subscribe()` returns an optional reader positioned at a
+committed tail observed during registration. The writer copies a byte span
+with `try_write(source)` or lends the payload to `try_write_with(size, fill)`.
+Each subscriber borrows its next record with `try_consume(consume)`. The span
+is valid through the callback. A slow subscriber can delay segment reuse until
+it advances, is destroyed or calls `unsubscribe()`.
+"""
 
 from bring._pins import BroadcastEndpoints, SegmentPins
 from std.atomic import Atomic, Ordering
@@ -362,11 +371,29 @@ struct _Ring[capacity: Int, segments: Int, inline_headers: Bool]:
         )
 
 
-# Packed records use eight size-weighted publication banks per segment.
 comptime SizeWeightedSpmcByteRing[capacity: Int, segments: Int] = _Ring[
     capacity, segments, False
 ]
-# Aligned headers publish each record in place, without a separate bank array.
+"""Broadcast packed records through eight publication banks per segment.
+
+Larger records advance the bank rotation faster. One acquired bank position
+can cover several records. The largest payload is `capacity // segments - 4`.
+
+Parameters:
+    capacity: Total bytes for records and their headers, divisible by segments.
+    segments: Number of equal-sized segments, a power of two of at least two.
+"""
+
+
 comptime InlineHeaderSpmcByteRing[capacity: Int, segments: Int] = _Ring[
     capacity, segments, True
 ]
+"""Broadcast each record by publishing its aligned length word in place.
+
+Headers start on four-byte boundaries. The largest payload is
+`capacity // segments - 4`.
+
+Parameters:
+    capacity: Logical record storage in bytes, divisible by segments.
+    segments: Number of equal-sized segments, a power of two of at least two.
+"""

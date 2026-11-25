@@ -40,7 +40,7 @@ use std::sync::{Arc, Mutex, TryLockError};
 /// A write keeps the original value on every failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TryPushError<T> {
-    /// The slot is still held by a consumer, or an epoch is waiting to drain.
+    /// The slot is awaiting its previous consumer's release, or an epoch is waiting to drain.
     Unavailable(T),
     /// Another endpoint won the claim, or cursor rotation needs a retry.
     Contended(T),
@@ -48,9 +48,11 @@ pub enum TryPushError<T> {
     Exhausted(T),
 }
 
+/// Why a consumer's attempt ended without taking an item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TryPopError {
-    /// The next item has not been published.
+    /// The next item has not been published, or the final readers of an epoch
+    /// are still releasing their slots.
     Unavailable,
     /// Another endpoint won the claim, or cursor rotation needs a retry.
     Contended,
@@ -385,6 +387,8 @@ impl<T: Copy, const C: usize, const B: usize, const L: u64, const R: bool, const
 impl<T: Copy, const C: usize, const B: usize, const L: u64, const R: bool>
     Endpoint<T, C, B, L, R, true>
 {
+    /// Attempts to claim the next write ticket and publish `value`.
+    /// Every [error](TryPushError) returns the offered value so the caller can retry.
     #[inline]
     pub fn try_push(&mut self, value: T) -> Result<(), TryPushError<T>> {
         let ticket = self.claim().map_err(|reason| match reason {
@@ -404,6 +408,9 @@ impl<T: Copy, const C: usize, const B: usize, const L: u64, const R: bool>
 impl<T: Copy, const C: usize, const B: usize, const L: u64, const R: bool>
     Endpoint<T, C, B, L, R, false>
 {
+    /// Attempts to take the next item in ticket order and releases its slot
+    /// before returning the value. Only one consumer can take each item.
+    /// See [`TryPopError`] for the reasons an attempt can fail.
     #[inline]
     pub fn try_pop(&mut self) -> Result<T, TryPopError> {
         let ticket = self.claim()?;
@@ -426,7 +433,9 @@ pub struct RotatingMaskedMpmcQueue<
     const B: usize = 0,
     const L: u64 = 0,
 > {
+    /// The `P` producer endpoints. Each can [publish an item](Endpoint::try_push).
     pub writers: [WriterOf<Self>; P],
+    /// The `N` consumer endpoints. Each can [take the next item](Endpoint::try_pop).
     pub readers: [ReaderOf<Self>; N],
 }
 
@@ -446,6 +455,7 @@ impl<T: Copy, const C: usize, const P: usize, const N: usize, const B: usize, co
     /// Maximum number of tickets per side before rotation.
     pub const TICKET_LIMIT: u64 = Endpoint::<T, C, B, L, true, true>::LIMIT;
 
+    /// Allocates an empty ring and creates all producer and consumer endpoints.
     pub fn create() -> Self {
         let _ = Self::TICKET_LIMIT;
         let state = Arc::new(State::new(P, N, true));
@@ -465,7 +475,9 @@ pub struct MaskedMpmcQueue<
     const N: usize,
     const B: usize = 0,
 > {
+    /// The `P` [producers](Endpoint::try_push). Collect them again for a quiescent reset.
     pub writers: [WriterOf<Self>; P],
+    /// The `N` [consumers](Endpoint::try_pop). Collect them again for a quiescent reset.
     pub readers: [ReaderOf<Self>; N],
 }
 
@@ -482,6 +494,8 @@ impl<T: Copy, const C: usize, const P: usize, const N: usize, const B: usize>
     /// Maximum number of tickets per side between resets.
     pub const TICKET_LIMIT: u64 = Endpoint::<T, C, B, 0, false, true>::LIMIT;
 
+    /// Allocates an empty ring and creates all endpoints needed for
+    /// [`try_reset_quiescent`](Self::try_reset_quiescent).
     pub fn create() -> Self {
         let state = Arc::new(State::new(P, N, false));
         Self {

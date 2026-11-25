@@ -236,17 +236,20 @@ impl<T, const N: usize, P: Publication> Shared<T, N, P> {
 }
 
 /// Bounded banked publication. At most eight distinct cache lines carry
-/// published ends. See the [queue parameters](self#configuration).
+/// published ends. Choose the [queue parameters](self#configuration), then
+/// call [`create()`](Queue::create) to obtain the [`Writer`] and [`Reader`].
 pub type BankedSpscQueue<T, const N: usize, const SEGMENTS: usize = 0, const BLOCK: usize = 0> =
     Queue<T, N, SEGMENTS, BLOCK, publication::Banked>;
 
 /// The default single-producer, single-consumer queue uses banked publication.
-/// See the [queue parameters](self#configuration).
+/// Choose the [queue parameters](self#configuration), then call
+/// [`create()`](Queue::create) to obtain the [`Writer`] and [`Reader`].
 pub type SpscQueue<T, const N: usize, const SEGMENTS: usize = 0, const BLOCK: usize = 0> =
     BankedSpscQueue<T, N, SEGMENTS, BLOCK>;
 
 /// Exact publication after every commit and a separate completed-block cursor.
-/// See the [queue parameters](self#configuration).
+/// Choose the [queue parameters](self#configuration), then call
+/// [`create()`](Queue::create) to obtain the [`Writer`] and [`Reader`].
 pub type TwoTierSpscQueue<T, const N: usize, const SEGMENTS: usize = 0, const BLOCK: usize = 0> =
     Queue<T, N, SEGMENTS, BLOCK, publication::TwoTier>;
 

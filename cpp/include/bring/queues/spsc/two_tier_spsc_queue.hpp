@@ -20,14 +20,20 @@
 namespace bring::detail
 {
 
+/// Factory and endpoint types exposed by bring::TwoTierSpscQueue.
 template <typename T, std::size_t Capacity, QueueOptions Geometry, std::unsigned_integral Counter = std::size_t>
 class BasicDualCursorSpscQueue
 {
   public:
+    /// Maximum number of payload slots.
     static constexpr std::size_t capacity = Capacity;
+    /// Byte alignment used for the publication and reclamation cursors.
     static constexpr std::size_t cache_line_size = Geometry.cache_line_size;
+    /// Items per publication block.
     static constexpr std::size_t publication_block_size = Geometry.publication_block;
+    /// Bytes occupied by the publication cursors.
     static constexpr std::size_t publication_metadata_bytes = 2 * cache_line_size;
+    /// Size of the payload ring in bytes.
     static constexpr std::size_t payload_storage_bytes = Capacity * sizeof(T);
 
   private:
@@ -111,6 +117,7 @@ class BasicDualCursorSpscQueue
   public:
     BasicDualCursorSpscQueue() = delete;
 
+    /// Move-only producer.
     class alignas(cache_line_size) Writer
     {
         friend class BasicDualCursorSpscQueue;
@@ -149,6 +156,7 @@ class BasicDualCursorSpscQueue
         Writer(Writer &&) noexcept = default;
         Writer &operator=(Writer &&) noexcept = default;
 
+        /// Construct one item directly in an available slot. On failure no constructor runs.
         template <typename... Args>
             requires std::is_nothrow_constructible_v<T, Args...>
         [[nodiscard]] bool try_emplace(Args &&...args) noexcept
@@ -163,15 +171,17 @@ class BasicDualCursorSpscQueue
             return true;
         }
 
+        /// Publish a copy of one item. Requires trivial, nonthrowing copy construction.
         [[nodiscard]] bool try_write(const T &value) noexcept
             requires(std::is_trivially_copy_constructible_v<T> && std::is_nothrow_copy_constructible_v<T>)
         {
             return try_emplace(value);
         }
 
-        // Accepts a contiguous prefix ending no later than the physical ring end.
-        // Supply live, initialized T objects with stable bytes and storage disjoint
-        // from the ring. Base subobjects and [[no_unique_address]] members are excluded.
+        /// Copy and publish a prefix ending no later than the physical ring end. Return the count copied.
+        /// Requires trivial copyability and trivial copy construction.
+        /// Supply live, initialized T objects with stable bytes and storage disjoint
+        /// from the ring. Base subobjects and `[[no_unique_address]]` members are excluded.
         [[nodiscard]] std::size_t write_batch(std::span<const T> values) noexcept
             requires(byte_copyable)
         {
@@ -187,8 +197,8 @@ class BasicDualCursorSpscQueue
             return count;
         }
 
-        // In-place batch construction: the callback initializes every provided
-        // element. Default-initialization starts lifetimes without zero-filling.
+        /// Lend contiguous slots to fill in place. Initialize every offered element.
+        /// Return the number published, or zero if no slots were offered.
         template <typename F>
             requires(std::is_trivially_default_constructible_v<T> && std::is_nothrow_invocable_v<F, std::span<T>>)
         [[nodiscard]] std::size_t produce_batch(std::size_t requested, F &&fill) noexcept
@@ -201,8 +211,8 @@ class BasicDualCursorSpscQueue
                                  });
         }
 
-        // The callback borrows contiguous writable slots and returns the initialized
-        // prefix length. Zero or an out-of-range count publishes nothing.
+        /// The callback borrows contiguous writable slots and returns the initialized
+        /// prefix length. Zero or an out-of-range count publishes nothing.
         template <CountedBatchFill<T> F>
             requires std::is_trivially_default_constructible_v<T>
         [[nodiscard]] std::size_t produce_up_to(std::size_t requested, F &&fill) noexcept
@@ -224,6 +234,7 @@ class BasicDualCursorSpscQueue
         }
     };
 
+    /// Move-only consumer.
     class alignas(cache_line_size) Reader
     {
         friend class BasicDualCursorSpscQueue;
@@ -269,6 +280,7 @@ class BasicDualCursorSpscQueue
         Reader(Reader &&) noexcept = default;
         Reader &operator=(Reader &&) noexcept = default;
 
+        /// Borrow the next item for this callback. Return false when no item is available.
         template <typename F>
             requires std::is_nothrow_invocable_v<F, const T &>
         [[nodiscard]] bool try_consume(F &&consume) noexcept
@@ -283,12 +295,15 @@ class BasicDualCursorSpscQueue
             return true;
         }
 
+        /// Assign the next item to an existing destination. Requires trivial, nonthrowing copy assignment.
         [[nodiscard]] bool try_read(T &value) noexcept
             requires(std::is_trivially_copy_assignable_v<T> && std::is_nothrow_copy_assignable_v<T>)
         {
             return try_consume([&value](const T &source) noexcept { value = source; });
         }
 
+        /// Borrow up to the requested number of contiguous items and return the number consumed.
+        /// An empty result skips the callback.
         template <typename F>
             requires std::is_nothrow_invocable_v<F, std::span<const T>>
         [[nodiscard]] std::size_t consume_batch(std::size_t requested, F &&consume) noexcept
@@ -311,8 +326,8 @@ class BasicDualCursorSpscQueue
             return count;
         }
 
-        // Useful when the caller stops consuming exactly at a segment boundary.
-        // Does not release unread items or a partly consumed segment.
+        /// Release a completed segment when stopping exactly at its boundary.
+        /// Unread items and partly consumed segments stay reserved.
         void release() noexcept
         {
             assert(owner_);
@@ -320,12 +335,14 @@ class BasicDualCursorSpscQueue
         }
     };
 
+    /// Participants returned together by create().
     struct Endpoints
     {
-        Writer writer;
-        Reader reader;
+        Writer writer; ///< Sole producer.
+        Reader reader; ///< Sole consumer.
     };
 
+    /// Allocate the backing ring and return its writer and reader.
     [[nodiscard]] static Endpoints create()
     {
         auto state = std::make_shared<State>();
@@ -338,17 +355,19 @@ class BasicDualCursorSpscQueue
 namespace bring
 {
 
-// One producer and one consumer, each confined to one thread at a time.
-// Factory-only, move-only endpoints prevent creating duplicate participants.
-// Operations never wait. References and spans expire when the callback returns.
-// Wait until the callback or payload constructor returns before using, moving,
-// or destroying its endpoint.
-//
-// Single-item reads release a completed segment on the next read operation
-// (even an empty one), or explicitly by Reader::release(). Batch reads release
-// all completed segments after their callback returns.
-// Every commit publishes its exact end. Crossing a publication block also
-// advances a separate cursor that readers check first.
+/// SPSC queue with exact and completed-block publication cursors.
+///
+/// Keep each move-only endpoint on one thread at a time. Borrow references and
+/// spans only inside their callbacks. Wait for a callback or constructor to
+/// return before using, moving, or destroying its endpoint.
+/// Scalar reads release a completed segment on the next read attempt or an
+/// explicit call to `reader.release()`. Batch reads release completed segments on return.
+///
+/// @tparam T Unqualified, non-array payload object type with a trivial destructor.
+/// @tparam Capacity Number of slots, a power of two of at least two.
+/// @tparam Options Publication, reclamation and cache-line settings from QueueOptions.
+/// @see detail::BasicDualCursorSpscQueue::create(), detail::BasicDualCursorSpscQueue::Writer,
+/// detail::BasicDualCursorSpscQueue::Reader
 template <typename T, std::size_t Capacity, QueueOptions Options = {}>
 using TwoTierSpscQueue = detail::BasicDualCursorSpscQueue<T, Capacity, detail::resolve_queue_options<Capacity, Options, 64>()>;
 

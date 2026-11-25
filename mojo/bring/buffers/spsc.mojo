@@ -1,4 +1,12 @@
-"""One writer and one reader exchanging contiguous, variable-length records."""
+"""One writer and one reader exchanging contiguous, variable-length records.
+
+Call `create()` to obtain a writer and a reader. Use `try_write(source)` to
+copy a byte span or `try_write_with(size, fill)` to fill the payload in place.
+The reader borrows one immutable record with `try_consume(consume)`.
+Both endpoints return `False` when the operation cannot complete and skip
+the callback. Empty records are valid. A payload of up to `max_record_size`
+bytes fits alongside its four-byte header in one segment.
+"""
 
 from bring._endpoints import SpscEndpoints
 from std.atomic import Atomic, Ordering
@@ -314,8 +322,26 @@ comptime RecordBankedSpscByteRing[
 ] = _RecordBankedSpscByteRing[
     capacity, segments, records_per_bank, banks, False
 ]
+"""A packed SPSC byte ring that computes segment addresses from its position.
+
+Parameters:
+    capacity: Total bytes for records and their headers, divisible by segments.
+    segments: Number of equal-sized segments, a power of two of at least two.
+    records_per_bank: Records published to one bank before moving to the next.
+        Must be a positive power of two.
+    banks: Number of publication banks per segment, a positive power of two.
+"""
 
 
 comptime CachedRecordBankedSpscByteRing[
     capacity: Int, segments: Int, records_per_bank: Int = 8, banks: Int = 8
 ] = _RecordBankedSpscByteRing[capacity, segments, records_per_bank, banks, True]
+"""A packed SPSC byte ring whose endpoints cache the current segment addresses.
+
+Parameters:
+    capacity: Total bytes for records and their headers, divisible by segments.
+    segments: Number of equal-sized segments, a power of two of at least two.
+    records_per_bank: Records published to one bank before moving to the next.
+        Must be a positive power of two.
+    banks: Number of publication banks per segment, a positive power of two.
+"""

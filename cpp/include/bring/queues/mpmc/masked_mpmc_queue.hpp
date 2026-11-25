@@ -15,25 +15,32 @@
 namespace bring
 {
 
-// Bounded work queue. Consumers claim in FIFO order and may finish in a
-// different order. A stalled owner can hold up the head or reuse of its slot.
-// An unavailable result permits retry after a lost claim or an unfinished slot.
-//
-// Confine each endpoint to one thread at a time and synchronize handoff between
-// threads. A moved-from endpoint may be assigned or destroyed. Constructors and
-// callbacks must not reenter, move, or destroy that endpoint. A consumer borrows
-// its item only during its callback.
-//
-// Each side can claim ticket_limit items between quiescent resets. For example,
-// with 32 slots and 32 slots/block, the limit is 137,438,953,440 items.
+/// FIFO work queue with caller-scheduled ticket reset. Each item goes to one consumer.
+///
+/// Consumers claim in FIFO order and may finish in a different order. A stalled
+/// owner can hold up the head or prevent reuse of its slot. Keep each endpoint
+/// on one thread at a time and synchronize handoff while idle. Moved-from
+/// endpoints can be assigned or destroyed. Wait for its callback or payload constructor
+/// to return before operating on, moving, or destroying an endpoint. A consumer's
+/// borrow ends when its callback returns.
+///
+/// Each side can claim ticket_limit items between quiescent resets. With
+/// 32 slots and 32 slots per block, the limit is 137,438,953,440 items.
+///
+/// @tparam T Unqualified, non-array payload object type with a trivial destructor.
+/// @tparam Capacity Number of slots, a power of two.
+/// @tparam Producers Number of writer endpoints, at least one.
+/// @tparam Consumers Number of reader endpoints, at least one.
+/// @tparam BlockSize Slots per completion mask, a power of two up to min(32, Capacity).
 template <typename T, std::size_t Capacity, std::size_t Producers, std::size_t Consumers, std::size_t BlockSize = std::min(32uz, Capacity)> class MaskedMpmcQueue
 {
   public:
+    /// Outcome of one claim. Retry an unavailable operation when appropriate.
     enum class Result
     {
-        success,
-        unavailable,
-        exhausted
+        success,     ///< The writer published or the reader consumed one item.
+        unavailable, ///< No slot was claimable or another endpoint won the claim.
+        exhausted    ///< This side has claimed all of its tickets. See Endpoints::try_reset_quiescent().
     };
 
   private:
@@ -47,12 +54,16 @@ template <typename T, std::size_t Capacity, std::size_t Producers, std::size_t C
     };
 
   public:
+    /// Maximum number of items held in the ring.
     static constexpr std::size_t capacity = Capacity;
+    /// Slots covered by one completion mask.
     static constexpr std::size_t block_size = BlockSize;
+    /// Number of tickets available per side after creation or reset.
     static constexpr Ticket ticket_limit = Storage::ticket_limit;
 
     struct Endpoints;
 
+    /// One move-only producer endpoint.
     class alignas(Storage::cache_line_size) Writer
     {
         friend class MaskedMpmcQueue;
@@ -66,6 +77,7 @@ template <typename T, std::size_t Capacity, std::size_t Producers, std::size_t C
         Writer(Writer &&) noexcept = default;
         Writer &operator=(Writer &&) noexcept = default;
 
+        /// Claim a free slot, then construct the item there. A failed claim skips construction.
         template <typename... Args>
             requires std::is_nothrow_constructible_v<T, Args...>
         [[nodiscard]] Result try_emplace(Args &&...args) noexcept
@@ -81,6 +93,8 @@ template <typename T, std::size_t Capacity, std::size_t Producers, std::size_t C
             return result;
         }
 
+        /// Claim a free slot and copy-construct the item there. For an implicitly copied
+        /// union source overlapping another live member, use try_emplace() to construct the active member.
         [[nodiscard]] Result try_write(const T &value) noexcept
             requires std::is_nothrow_copy_constructible_v<T>
         {
@@ -88,6 +102,7 @@ template <typename T, std::size_t Capacity, std::size_t Producers, std::size_t C
         }
     };
 
+    /// One move-only consumer endpoint.
     class alignas(Storage::cache_line_size) Reader
     {
         friend class MaskedMpmcQueue;
@@ -101,6 +116,8 @@ template <typename T, std::size_t Capacity, std::size_t Producers, std::size_t C
         Reader(Reader &&) noexcept = default;
         Reader &operator=(Reader &&) noexcept = default;
 
+        /// Claim the next item and lend it to the nonthrowing callback until it returns.
+        /// A failed claim leaves the callback uncalled.
         template <typename F>
             requires std::is_nothrow_invocable_v<F, const T &>
         [[nodiscard]] Result try_consume(F &&consume) noexcept
@@ -117,6 +134,8 @@ template <typename T, std::size_t Capacity, std::size_t Producers, std::size_t C
             return result;
         }
 
+        /// Claim the next item and copy-assign it to value. A failed claim leaves value unchanged.
+        /// If the union destination overlaps another live member, use try_consume() to copy the active member.
         [[nodiscard]] Result try_read(T &value) noexcept
             requires(std::is_trivially_copy_assignable_v<T> && std::is_nothrow_copy_assignable_v<T>)
         {
@@ -124,15 +143,16 @@ template <typename T, std::size_t Capacity, std::size_t Producers, std::size_t C
         }
     };
 
+    /// The fixed set of participants. Distribute the writers and readers to their workers.
     struct Endpoints
     {
-        std::array<Writer, Producers> writers;
-        std::array<Reader, Consumers> readers;
+        std::array<Writer, Producers> writers; ///< Producer endpoints.
+        std::array<Reader, Consumers> readers; ///< Consumer endpoints.
 
-        // All operations and callbacks must have returned. The caller must
-        // synchronize with all endpoint owners before resetting and before
-        // resuming use. A nonempty queue or an incomplete/mixed set of handles
-        // returns false without changing any shared or private state.
+        /// Restart ticket numbering on an empty ring and restore the endpoints' local progress.
+        /// Synchronize with every endpoint owner and let all calls and callbacks finish
+        /// before reset. Synchronize again before resuming use. Returns false and leaves
+        /// the ring intact if it still holds items or the set of endpoints is incomplete or mixed.
         [[nodiscard]] bool try_reset_quiescent() noexcept
         {
             auto *state = writers.front().owner_.get();
@@ -159,6 +179,7 @@ template <typename T, std::size_t Capacity, std::size_t Producers, std::size_t C
     }
 
   public:
+    /// Allocate an empty ring and create all of its writer and reader endpoints.
     [[nodiscard]] static Endpoints create()
     {
         return make_endpoints(std::make_shared_for_overwrite<State>(), std::make_index_sequence<Producers>{}, std::make_index_sequence<Consumers>{});

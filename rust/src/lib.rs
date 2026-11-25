@@ -45,6 +45,7 @@
 //! ```
 #![forbid(unsafe_op_in_unsafe_fn)]
 
+/// Fixed-size values for single-reader transfer, broadcast, or work sharing.
 pub mod queues {
     pub mod init;
     #[cfg(target_has_atomic = "64")]
@@ -55,6 +56,7 @@ pub mod queues {
     pub use write_batch::WriteBatch;
 }
 
+/// Variable-length byte records for single-reader transfer or broadcast.
 pub mod buffers {
     pub mod spmc;
     pub mod spsc;

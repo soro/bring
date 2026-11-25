@@ -17,13 +17,21 @@
 namespace bring
 {
 
-// Bounded FIFO work queue with one thread per move-only endpoint. Transfer idle
-// endpoints between threads with external synchronization. Constructors and
-// callbacks must not reenter, move or destroy their endpoint. A consumer borrows
-// its slot only until its callback returns.
-// Each epoch contains whole ring laps. Zero selects the maximum representable
-// interval. At the boundary try operations may return unavailable while
-// consumers finish the last lap and an endpoint rotates the claim cursors.
+/// FIFO work queue with automatic ticket rotation. Each item goes to one consumer.
+///
+/// Consumers claim in FIFO order and may finish in a different order. A stalled
+/// owner can hold up the head or prevent reuse of its slot. Keep each endpoint
+/// on one thread at a time and synchronize handoff while idle. Moved-from
+/// endpoints can be assigned or destroyed. Wait for its callback or payload constructor
+/// to return before operating on, moving, or destroying an endpoint. A consumer's
+/// borrow ends when its callback returns.
+///
+/// @tparam T Unqualified, non-array payload object type with a trivial destructor.
+/// @tparam Capacity Number of slots, a power of two.
+/// @tparam Producers Number of writer endpoints, at least one.
+/// @tparam Consumers Number of reader endpoints, at least one.
+/// @tparam BlockSize Slots per completion mask, a power of two up to min(32, Capacity).
+/// @tparam EpochLaps Whole laps per epoch. Zero selects the largest supported interval.
 template <class T, std::size_t Capacity, std::size_t Producers, std::size_t Consumers, std::size_t BlockSize = std::min(32uz, Capacity), std::uint64_t EpochLaps = 0> class RotatingMaskedMpmcQueue
 {
     using Storage = detail::MaskedMpmcStorage<T, Capacity, Producers, Consumers, BlockSize>;
@@ -33,14 +41,18 @@ template <class T, std::size_t Capacity, std::size_t Producers, std::size_t Cons
     static_assert(EpochLaps <= Storage::ticket_limit / Capacity, "Epoch does not fit in the lap tag or ticket counter");
 
   public:
+    /// Maximum number of items held in the ring.
     static constexpr std::size_t capacity = Capacity;
+    /// Slots covered by one completion mask.
     static constexpr std::size_t block_size = BlockSize;
+    /// Number of tickets a side can claim before the next epoch.
     static constexpr Ticket epoch_ticket_limit = EpochLaps == 0 ? Storage::ticket_limit : EpochLaps * Capacity;
 
+    /// Outcome of one claim. Retry an unavailable operation when appropriate.
     enum class Result
     {
-        success,
-        unavailable
+        success,     ///< The writer published or the reader consumed one item.
+        unavailable  ///< No item transferred. Claims can also fail while cursors rotate or rebind.
     };
 
   private:
@@ -91,6 +103,8 @@ template <class T, std::size_t Capacity, std::size_t Producers, std::size_t Cons
         }
     };
 
+    /// @public
+    /// Operations exposed by the Writer and Reader aliases. Use those aliases to name an endpoint.
     template <bool Writing> class alignas(Storage::cache_line_size) Endpoint
     {
         friend class RotatingMaskedMpmcQueue;
@@ -116,6 +130,7 @@ template <class T, std::size_t Capacity, std::size_t Producers, std::size_t Cons
         Endpoint(Endpoint &&) noexcept = default;
         Endpoint &operator=(Endpoint &&) noexcept = default;
 
+        /// Claim a free slot, then construct the item there. A failed claim skips construction.
         template <class... Args>
             requires(Writing && std::is_nothrow_constructible_v<T, Args...>)
         [[nodiscard]] Result try_emplace(Args &&...args) noexcept
@@ -129,12 +144,16 @@ template <class T, std::size_t Capacity, std::size_t Producers, std::size_t Cons
             return Result::success;
         }
 
+        /// Claim a free slot and copy-construct the item there. For an implicitly copied
+        /// union source overlapping another live member, use try_emplace() to construct the active member.
         [[nodiscard]] Result try_write(const T &value) noexcept
             requires(Writing && std::is_nothrow_copy_constructible_v<T>)
         {
             return try_emplace(value);
         }
 
+        /// Claim the next item and lend it to the nonthrowing callback until it returns.
+        /// A failed claim leaves the callback uncalled.
         template <class F>
             requires(!Writing && std::is_nothrow_invocable_v<F, const T &>)
         [[nodiscard]] Result try_consume(F &&consume) noexcept
@@ -149,6 +168,8 @@ template <class T, std::size_t Capacity, std::size_t Producers, std::size_t Cons
             return Result::success;
         }
 
+        /// Claim the next item and copy-assign it to value. A failed claim leaves value unchanged.
+        /// If the union destination overlaps another live member, use try_consume() to copy the active member.
         [[nodiscard]] Result try_read(T &value) noexcept
             requires(!Writing && std::is_trivially_copy_assignable_v<T> && std::is_nothrow_copy_assignable_v<T>)
         {
@@ -157,13 +178,16 @@ template <class T, std::size_t Capacity, std::size_t Producers, std::size_t Cons
     };
 
   public:
+    /// Producer endpoint. See Endpoint::try_emplace() and Endpoint::try_write().
     using Writer = Endpoint<true>;
+    /// Consumer endpoint. See Endpoint::try_consume() and Endpoint::try_read().
     using Reader = Endpoint<false>;
 
+    /// The fixed set of participants. Distribute the writers and readers to their workers.
     struct Endpoints
     {
-        std::array<Writer, Producers> writers;
-        std::array<Reader, Consumers> readers;
+        std::array<Writer, Producers> writers; ///< Producer endpoints.
+        std::array<Reader, Consumers> readers; ///< Consumer endpoints.
     };
 
   private:
@@ -173,6 +197,7 @@ template <class T, std::size_t Capacity, std::size_t Producers, std::size_t Cons
     }
 
   public:
+    /// Allocate an empty ring and create all of its writer and reader endpoints.
     [[nodiscard]] static Endpoints create()
     {
         return make_endpoints(std::make_shared_for_overwrite<State>(), std::make_index_sequence<Producers>{}, std::make_index_sequence<Consumers>{});

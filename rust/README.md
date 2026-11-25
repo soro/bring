@@ -4,6 +4,19 @@ Bring provides bounded SPSC queues, SPMC broadcast queues, MPMC work queues,
 and variable-length byte buffers. Move each endpoint to its worker. See the
 [project guide](https://github.com/soro/bring) for examples and design notes.
 
+## API reference
+
+Build and open the searchable reference from the workspace root or this directory.
+
+```sh
+cargo doc -p bring --no-deps --open
+```
+
+Omit `--open` to generate the files without launching a browser. Cargo writes
+the crate's landing page to `target/doc/bring/index.html` in the workspace.
+Start with `queues` for fixed-size values or `buffers` for variable-length
+records. Run `cargo test -p bring --doc` to check the examples in the reference.
+
 ## Naming configured endpoints
 
 Use `ReaderOf<R>` and `WriterOf<R>` when a worker needs to name an endpoint

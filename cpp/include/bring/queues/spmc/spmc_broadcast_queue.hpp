@@ -22,6 +22,7 @@
 namespace bring::detail
 {
 
+/// Factory and endpoint types exposed by bring::SpmcBroadcastQueue.
 template <typename T, std::size_t Capacity, QueueOptions Geometry, std::unsigned_integral Counter = std::size_t>
 class BasicSpmcBroadcastQueue
 {
@@ -127,12 +128,17 @@ class BasicSpmcBroadcastQueue
     static constexpr bool byte_copyable = std::is_trivially_copyable_v<T> && std::is_trivially_copy_constructible_v<T>;
 
   public:
+    /// Maximum number of payload slots.
     static constexpr std::size_t capacity = Capacity;
+    /// Items per reader reclamation segment.
     static constexpr std::size_t reader_segment_size = segment_size;
+    /// Items per publication block.
     static constexpr std::size_t publication_block_size = publication_block;
+    /// Bytes reserved for shared control metadata.
     static constexpr std::size_t control_storage_bytes = (reclamation_segments + 3) * cache_line_size;
     BasicSpmcBroadcastQueue() = delete;
 
+    /// Move-only producer.
     class alignas(cache_line_size) Writer
     {
         friend class BasicSpmcBroadcastQueue;
@@ -187,6 +193,7 @@ class BasicSpmcBroadcastQueue
         Writer(Writer &&) noexcept = default;
         Writer &operator=(Writer &&) noexcept = default;
 
+        /// Construct one item directly in an available slot. On failure no constructor runs.
         template <typename... Args>
             requires std::is_nothrow_constructible_v<T, Args...>
         [[nodiscard]] bool try_emplace(Args &&...args) noexcept
@@ -201,15 +208,17 @@ class BasicSpmcBroadcastQueue
             return true;
         }
 
+        /// Publish a copy of one item. Requires trivial, nonthrowing copy construction.
         [[nodiscard]] bool try_write(const T &value) noexcept
             requires(std::is_trivially_copy_constructible_v<T> && std::is_nothrow_copy_constructible_v<T>)
         {
             return try_emplace(value);
         }
 
-        // Batches stop at a reclamation-segment boundary, always contiguous.
-        // Supply live, initialized T objects with stable bytes and storage disjoint
-        // from the ring. Base subobjects and [[no_unique_address]] members are excluded.
+        /// Copy and publish a prefix within the current reclamation segment. Return the count copied.
+        /// Requires trivial copyability and trivial copy construction.
+        /// Supply live, initialized T objects with stable bytes and storage disjoint
+        /// from the ring. Base subobjects and `[[no_unique_address]]` members are excluded.
         [[nodiscard]] std::size_t write_batch(std::span<const T> values) noexcept
             requires(byte_copyable)
         {
@@ -225,6 +234,8 @@ class BasicSpmcBroadcastQueue
             return count;
         }
 
+        /// Lend contiguous slots to fill in place. Initialize every offered element.
+        /// Return the number published, or zero if no slots were offered.
         template <typename F>
             requires(std::is_trivially_default_constructible_v<T> && std::is_nothrow_invocable_v<F, std::span<T>>)
         [[nodiscard]] std::size_t produce_batch(std::size_t requested, F &&fill) noexcept
@@ -237,8 +248,8 @@ class BasicSpmcBroadcastQueue
                                  });
         }
 
-        // The callback borrows contiguous writable slots and returns the initialized
-        // prefix length. Zero or an out-of-range count publishes nothing.
+        /// The callback borrows contiguous writable slots and returns the initialized
+        /// prefix length. Zero or an out-of-range count publishes nothing.
         template <CountedBatchFill<T> F>
             requires std::is_trivially_default_constructible_v<T>
         [[nodiscard]] std::size_t produce_up_to(std::size_t requested, F &&fill) noexcept
@@ -261,6 +272,7 @@ class BasicSpmcBroadcastQueue
     };
 
     class Subscriptions;
+    /// Move-only subscriber. Destroying it releases its pin.
     class alignas(cache_line_size) Reader
     {
         friend class Subscriptions;
@@ -335,12 +347,14 @@ class BasicSpmcBroadcastQueue
         {
             unpin();
         }
+        /// Unsubscribe and release the segment pin. The reader becomes inactive.
         void reset() noexcept
         {
             unpin();
             owner_.reset();
         }
 
+        /// Borrow the next item for this callback. Return false when no item is available.
         template <typename F>
             requires std::is_nothrow_invocable_v<F, const T &>
         [[nodiscard]] bool try_consume(F &&consume) noexcept
@@ -353,12 +367,15 @@ class BasicSpmcBroadcastQueue
             return true;
         }
 
+        /// Assign the next item to an existing destination. Requires trivial, nonthrowing copy assignment.
         [[nodiscard]] bool try_read(T &value) noexcept
             requires(std::is_trivially_copy_assignable_v<T> && std::is_nothrow_copy_assignable_v<T>)
         {
             return try_consume([&value](const T &source) noexcept { value = source; });
         }
 
+        /// Borrow up to the requested number of contiguous items and return the number consumed.
+        /// An empty result skips the callback.
         template <typename F>
             requires std::is_nothrow_invocable_v<F, std::span<const T>>
         [[nodiscard]] std::size_t consume_batch(std::size_t requested, F &&consume) noexcept
@@ -373,8 +390,8 @@ class BasicSpmcBroadcastQueue
         }
     };
 
-    // Copyable registration handle. It can outlive the writer, and readers can
-    // outlive both. It never owns a reader pin itself.
+    /// Copyable registration handle. It can outlive the writer, and readers can
+    /// outlive both. It never owns a reader pin itself.
     class Subscriptions
     {
         friend class BasicSpmcBroadcastQueue;
@@ -382,6 +399,7 @@ class BasicSpmcBroadcastQueue
         explicit Subscriptions(std::shared_ptr<State> owner) noexcept : owner_(std::move(owner)) {}
 
       public:
+        /// Join at the committed tail observed during registration. An empty result permits retry.
         [[nodiscard]] std::optional<Reader> try_subscribe() const noexcept
         {
             assert(owner_);
@@ -421,11 +439,13 @@ class BasicSpmcBroadcastQueue
         }
     };
 
+    /// Participants returned together by create().
     struct Endpoints
     {
-        Writer writer;
-        Subscriptions subscriptions;
+        Writer writer; ///< Sole producer.
+        Subscriptions subscriptions; ///< Copy this handle to admit more readers.
     };
+    /// Allocate the backing ring and return its writer and a copyable subscription handle.
     [[nodiscard]] static Endpoints create()
     {
         auto state = std::make_shared<State>();
@@ -438,13 +458,18 @@ class BasicSpmcBroadcastQueue
 namespace bring
 {
 
-// Bounded, lossless broadcast: every subscriber receives its entire suffix.
-// One thread per endpoint; concurrent calls through Subscriptions are allowed.
-// All try operations are bounded and may need a caller-controlled retry.
-// References and spans expire when the callback returns. Wait until the
-// callback or payload constructor returns before using, moving, resetting, or
-// destroying its endpoint. See docs/queues/spmc/README.md for the admission and
-// reclamation invariants.
+/// Single-producer broadcast queue. Each subscriber reads its entire suffix in order.
+///
+/// Keep each move-only endpoint on one thread at a time. Borrow references and
+/// spans only inside their callbacks. Wait for a callback or constructor to
+/// return before using, moving, resetting, or destroying its endpoint.
+/// Subscription handles can register readers concurrently. A stalled reader can prevent reuse.
+///
+/// @tparam T Unqualified, non-array payload object type with a trivial destructor.
+/// @tparam Capacity Number of slots, a power of two of at least two.
+/// @tparam Options Publication, reclamation and cache-line settings from QueueOptions.
+/// @see detail::BasicSpmcBroadcastQueue::create(), detail::BasicSpmcBroadcastQueue::Writer,
+/// detail::BasicSpmcBroadcastQueue::Reader, detail::BasicSpmcBroadcastQueue::Subscriptions
 template <typename T, std::size_t Capacity, QueueOptions Options = {}>
 using SpmcBroadcastQueue = detail::BasicSpmcBroadcastQueue<T, Capacity, detail::resolve_queue_options<Capacity, Options, 8>()>;
 

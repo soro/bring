@@ -16,7 +16,8 @@
 
 namespace bring::detail
 {
-// All positions stored in a bank are complete frame ends within its segment.
+/// Endpoints and factory shared by the two record-banked SPSC aliases.
+/// Each publication bank records a complete frame end within its segment.
 template <std::size_t CapacityBytes, std::size_t SegmentCount, std::size_t RecordsPerBank, std::size_t BankCount, bool CacheSegmentBases>
 class BasicSpscByteRing
 {
@@ -29,8 +30,10 @@ class BasicSpscByteRing
     static_assert(std::atomic<Offset>::is_always_lock_free && std::atomic<std::size_t>::is_always_lock_free);
 
   public:
+    /// Logical capacity of one segment in bytes.
     static constexpr std::size_t segment_size = CapacityBytes / SegmentCount;
     static_assert(segment_size >= sizeof(Offset) && segment_size < open_segment);
+    /// Largest payload in bytes that fits in a single segment after the four-byte header.
     static constexpr std::size_t max_record_size = segment_size - sizeof(Offset);
 
   private:
@@ -97,6 +100,7 @@ class BasicSpscByteRing
     }
 
   public:
+    /// The sole writer. Each successful write publishes one complete record.
     class alignas(cache_line_size) Writer
     {
         friend class BasicSpscByteRing;
@@ -138,7 +142,9 @@ class BasicSpscByteRing
         Writer(Writer &&) noexcept = default;
         Writer &operator=(Writer &&) noexcept = default;
 
-        // fill initializes the entire span. Its borrow ends on return.
+        /// Lend size bytes to fill. The callback initializes the entire payload and its
+        /// borrow ends on return. If the record is too large or space is unavailable,
+        /// return false without calling fill. A zero-length record is valid.
         template <typename F>
             requires std::is_nothrow_invocable_v<F, std::span<std::byte>>
         [[nodiscard]] bool try_write(std::size_t size, F &&fill) noexcept
@@ -163,8 +169,9 @@ class BasicSpscByteRing
             return true;
         }
 
-        // Copy one complete record. Source bytes must stay readable and stable
-        // through the call and must not overlap the destination payload.
+        /// Copy one complete record. Source bytes must stay readable and stable
+        /// through the call and must be disjoint from the destination payload.
+        /// Returns false if the record is too large or space is unavailable.
         [[nodiscard]] bool try_write(std::span<const std::byte> bytes) noexcept
         {
             return try_write(bytes.size(), [bytes](std::span<std::byte> out) noexcept
@@ -175,6 +182,7 @@ class BasicSpscByteRing
         }
     };
 
+    /// Move-only reader of the next record in FIFO order.
     class alignas(cache_line_size) Reader
     {
         friend class BasicSpscByteRing;
@@ -222,6 +230,8 @@ class BasicSpscByteRing
         Reader(Reader &&) noexcept = default;
         Reader &operator=(Reader &&) noexcept = default;
 
+        /// Lend the next payload to consume for the duration of the callback.
+        /// Returns false without calling consume if no record is available.
         template <typename F>
             requires std::is_nothrow_invocable_v<F, std::span<const std::byte>>
         [[nodiscard]] bool try_consume(F &&consume) noexcept
@@ -241,12 +251,14 @@ class BasicSpscByteRing
         }
     };
 
+    /// Move-only endpoints returned by create().
     struct Endpoints
     {
-        Writer writer;
-        Reader reader;
+        Writer writer; ///< The sole producer.
+        Reader reader; ///< The sole consumer.
     };
 
+    /// Allocate an empty byte ring and return its writer and reader.
     [[nodiscard]] static Endpoints create()
     {
         auto state = std::make_shared_for_overwrite<State>();
@@ -259,20 +271,28 @@ class BasicSpscByteRing
 
 namespace bring
 {
-// Each segment rotates through bank_count publication banks, advancing every
-// records_per_bank records. Both settings must be powers of two.
+/// SPSC byte-ring publication geometry. Both settings must be powers of two.
 struct RecordBanking
 {
-    std::size_t records_per_bank = 8;
-    std::size_t bank_count = 8;
+    std::size_t records_per_bank = 8; ///< Consecutive records per publication bank.
+    std::size_t bank_count = 8;       ///< Independent publication banks per segment.
 };
 
-// Move-only endpoints, one thread per endpoint. Synchronize an idle handoff.
-// Keep spans inside their callbacks. Wait until the callback finishes before
-// using, moving, or destroying its endpoint.
+/// Variable-length FIFO records for one writer and one reader, with segment addresses computed on demand.
+/// Move each endpoint to one worker and synchronize a handoff while idle. Keep borrowed
+/// spans inside their callbacks. Wait until a callback returns before operating on,
+/// moving, or destroying its endpoint.
+///
+/// @tparam CapacityBytes Logical frame storage in bytes, divided equally among the segments.
+/// @tparam SegmentCount Number of segments. Use a power of two of at least two. Each segment
+/// must hold a four-byte header and be smaller than UINT32_MAX bytes.
+/// @tparam Banking RecordBanking policy controlling when publication switches cache lines.
+/// @see detail::BasicSpscByteRing::create(), detail::BasicSpscByteRing::Writer, detail::BasicSpscByteRing::Reader
 template <std::size_t CapacityBytes, std::size_t SegmentCount, RecordBanking Banking = {}>
 using RecordBankedSpscByteRing = detail::BasicSpscByteRing<CapacityBytes, SegmentCount, Banking.records_per_bank, Banking.bank_count, false>;
 
+/// RecordBankedSpscByteRing with the payload and metadata addresses cached per endpoint until the segment changes.
+/// @see detail::BasicSpscByteRing::create(), detail::BasicSpscByteRing::Writer, detail::BasicSpscByteRing::Reader
 template <std::size_t CapacityBytes, std::size_t SegmentCount, RecordBanking Banking = {}>
 using CachedRecordBankedSpscByteRing = detail::BasicSpscByteRing<CapacityBytes, SegmentCount, Banking.records_per_bank, Banking.bank_count, true>;
 } // namespace bring

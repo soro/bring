@@ -159,6 +159,9 @@ impl<T, const N: usize, const S: usize, const B: usize> SpmcBroadcastQueue<T, N,
 impl<T: Copy + Send + Sync, const N: usize, const S: usize, const B: usize>
     SpmcBroadcastQueue<T, N, S, B>
 {
+    /// Creates an empty queue with one writer and a handle for registering readers.
+    /// [Subscribe](Subscriptions::try_subscribe) before publishing the first item
+    /// a reader should receive.
     pub fn create() -> (Writer<T, N, S, B>, Subscriptions<T, N, S, B>) {
         Self::create_at(0)
     }
@@ -422,6 +425,8 @@ impl<T: Copy + Send + Sync, const N: usize, const S: usize, const B: usize> Read
         true
     }
 
+    /// Copies the next published item and advances only this subscriber.
+    /// Returns `None` when no new item is visible.
     pub fn try_pop(&mut self) -> Option<T> {
         let mut value = None;
         self.try_consume(|item| value = Some(*item));

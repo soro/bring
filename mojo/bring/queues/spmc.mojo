@@ -281,16 +281,41 @@ struct SpmcBroadcastQueue[
     Each subscription starts at its own observed tail. A slow subscriber holds
     back reuse of its segment until it advances or its endpoint is destroyed.
     Payloads with pointers require their pointees to support concurrent reads.
+
+    Parameters:
+        T: Trivially copyable and trivially deinitializable payload type.
+        capacity: Number of slots, a power of two of at least two.
+        segments: Number of reclamation segments, a power of two from two
+            through the capacity.
+        block: Slots per coarse publication step, a positive power of two
+            that fits in one segment.
     """
 
     comptime Writer = _Writer[Self.T, Self.capacity, Self.segments, Self.block]
+    """The sole producer. Publish values with `try_push`, construct them with
+    `try_emplace` or `try_fill_slot`, or publish a batch with `write_batch`
+    or `produce_up_to`.
+    """
     comptime Reader = _Reader[Self.T, Self.capacity, Self.segments, Self.block]
+    """A subscriber that copies values with `try_pop` or inspects them with
+    `try_consume`. Borrow the slot with `try_consume_ref` or a contiguous span
+    with `consume_batch`. Destroy it or call `unsubscribe()` to release its pin.
+    """
     comptime Subscriptions = _Subscriptions[
         Self.T, Self.capacity, Self.segments, Self.block
     ]
+    """A copyable handle. Its `try_subscribe()` returns an optional reader
+    and can be retried if registration races a segment change or another join.
+    """
 
     @staticmethod
     def create() -> BroadcastEndpoints[Self.Writer, Self.Subscriptions]:
+        """Create an empty broadcast queue.
+
+        Returns:
+            The sole writer and a subscription handle. Subscribe before
+            publishing to receive the first item.
+        """
         return Self._create_at(0)
 
     @staticmethod

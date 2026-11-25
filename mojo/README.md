@@ -3,11 +3,25 @@
 Bring for Mojo 1.2.0 provides nine bounded queues and byte buffers. Choose by
 who needs to receive each item and whether its size is known at compile time.
 
+## API reference
+
 | Delivery | Fixed-size values (`bring.queues`) | Variable-length records (`bring.buffers`) |
 | --- | --- | --- |
-| One producer and one consumer | `BankedSpscQueue`, `TwoTierSpscQueue` | `RecordBankedSpscByteRing`, `CachedRecordBankedSpscByteRing` |
-| One producer and every current subscriber | `SpmcBroadcastQueue` | `SizeWeightedSpmcByteRing`, `InlineHeaderSpmcByteRing` |
-| Multiple producers and one consumer per item | `MaskedMpmcQueue`, `RotatingMaskedMpmcQueue` | |
+| One producer and one consumer | [`BankedSpscQueue`, `TwoTierSpscQueue`](#one-producer-and-one-consumer) | [`RecordBankedSpscByteRing`, `CachedRecordBankedSpscByteRing`](#fill-a-variable-length-record) |
+| One producer and every current subscriber | [`SpmcBroadcastQueue`](#broadcast-to-subscribers) | [`SizeWeightedSpmcByteRing`, `InlineHeaderSpmcByteRing`](#broadcast-variable-length-records) |
+| Multiple producers and one consumer per item | [`MaskedMpmcQueue`, `RotatingMaskedMpmcQueue`](#share-work-among-consumers) | — |
+
+To generate the compiler's JSON reference from the repository root, run
+
+```sh
+mkdir -p build/docs/mojo
+mojo doc --diagnose-missing-doc-strings --Werror -I mojo mojo/bring -o build/docs/mojo/bring.json
+```
+
+The JSON includes public declarations and their compile-time parameters. Mojo
+1.2 omits methods on private types behind public aliases. The sections linked
+above cover those endpoints, including the byte-buffer readers and writers,
+broadcast subscriptions, and MPMC ticket results.
 
 Each factory's `create()` returns the endpoints that participate in that
 protocol. A writer or reader can move between workers while idle and keeps
@@ -83,7 +97,9 @@ can be transferred safely. A pointer field still needs its own lifetime and
 synchronization protocol.
 
 `produce_up_to` offers at most the requested count and stops at the physical
-ring end. It publishes the initialized prefix when the callback returns.
+ring end. The callback receives a `WriteBatch` (also exported as `SpscBatch`).
+It can append a value with `push` or construct one with `try_emplace`.
+The writer publishes the initialized prefix when the callback returns.
 A synchronous foreign function can write into `batch.unsafe_spare_ptr()`
 up to `batch.remaining()` items. After the call has finished, use
 `batch.unsafe_advance(n)` for exactly the number of valid elements it wrote.
@@ -101,6 +117,10 @@ callback when the queue is empty or the requested count is zero or negative.
 A batch can span multiple reclamation segments and stops at the physical end
 of the ring. The writer can reuse each completed segment after the callback
 returns.
+
+Scalar reads normally release a completed reclamation segment on the next
+read attempt. If the reader is about to go idle, `reader.release()` makes
+a just-completed segment available to the writer immediately.
 
 ## Fill a variable-length record
 
@@ -130,7 +150,12 @@ The writer checks space before lending the final payload to the callback.
 The arena is initialized once. Reused storage can contain bytes from an
 earlier lap, so write the entire intended payload. Both callbacks receive
 spans scoped to the call. Zero-length records are valid. A record, including
-its four-byte length, must fit in one segment.
+its four-byte length, must fit in one segment. For an existing byte span,
+`writer.try_write(source)` copies the entire record. Both writer methods return
+`False` when the requested record exceeds `Ring.max_record_size` or space is
+unavailable. An unsuccessful `try_write_with` skips its callback.
+`reader.try_consume(read)` returns `True` after delivering the next record
+and skips the callback when no record is available.
 
 The two SPSC byte factories use the same packed format and select a publication
 bank by record count. `RecordBankedSpscByteRing` computes segment addresses
@@ -144,6 +169,8 @@ successful `try_subscribe()` returns a move-only reader at a committed tail
 observed during registration. A publication concurrent with registration can
 fall on either side of that tail. Registration may return an empty optional
 during contention. The subscription handle itself holds no pin.
+Use `endpoints^.split(run)` to move the writer and subscription handle into
+the two arguments of a callback.
 
 ```mojo
 from bring.queues import SpmcBroadcastQueue
@@ -173,17 +200,26 @@ pin at a particular point, call `reader^.unsubscribe()`. This consumes the
 reader and unblocks reuse as soon as the other readers have left the segment.
 A reader kept inside an optional can also be released by assigning `None`.
 
-The typed queue uses exact and coarse publication and supports the same
-scalar slot callbacks and partial-batch writer as the typed SPSC queues.
-A broadcast batch ends at the current segment boundary so the pin covers
-the entire borrow.
+The typed queue uses exact and coarse publication. Its writer supports
+`try_push`, `try_emplace`, `try_fill_slot`, `produce_up_to`, and `write_batch`.
+Each reader offers `try_pop`, `try_consume`, `try_consume_ref`, and
+`consume_batch`. The scalar and batch calls follow the typed SPSC conventions.
+A broadcast batch ends at the current segment boundary so the pin covers the
+entire borrow. [Typed slot and batch examples](#construct-values-after-reserving-a-slot)
+
 Readers can drain published items after the writer exits. An empty poll carries
-no end-of-stream signal. Broadcast readers can
-borrow the same item simultaneously, so the payload and anything reachable
+no end-of-stream signal. Broadcast readers can borrow the same item
+simultaneously, so the payload and anything reachable
 through it must support concurrent immutable access.
 
-The two byte buffers use the same subscription API and scoped
-`try_write_with` and `try_consume` callbacks as the SPSC buffer example.
+### Broadcast variable-length records
+
+Both byte buffers use the subscription API above. The writer offers
+`try_write(source)` and `try_write_with(size, fill)`. Each subscribed reader
+offers `try_consume(read)` and `reader^.unsubscribe()`.
+The writer lends a mutable payload to `fill` and each reader lends an immutable
+payload to `read`. [Byte-record example](#fill-a-variable-length-record)
+
 `SizeWeightedSpmcByteRing` packs frames and advances through its publication
 banks faster for large frames. One acquired end can cover several records.
 `InlineHeaderSpmcByteRing` publishes each frame through its own aligned
@@ -224,7 +260,7 @@ after a lost race or an epoch handoff. A factory runs only after a successful
 claim and must be non-raising. A consume callback keeps its slot until return.
 Use `try_pop()` for an optional value when the retry reason is unimportant.
 
-`MaskedMpmcQueue` reports `EXHAUSTED` at its ticket limit. To reset it, drain
+`MaskedMpmcQueue` reports `EXHAUSTED` at `Queue.TICKET_LIMIT`. To reset it, drain
 the queue, synchronize with every worker, return every endpoint, and call
 `try_reset_quiescent()`. `RotatingMaskedMpmcQueue` automatically hands off
 to fresh cursors after every slot in the final lap has been released. A dormant

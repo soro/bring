@@ -219,7 +219,8 @@ impl<const C: usize, const S: usize, const G: usize, const B: usize, const K: us
         C / S - HEADER
     };
 
-    /// Creates an empty ring. Each endpoint belongs to one thread at a time.
+    /// Creates an empty ring with one [`Writer`] and one [`Reader`].
+    /// Each endpoint belongs to one thread at a time.
     pub fn create() -> (WriterOf<Self>, ReaderOf<Self>) {
         let () = Self::VALID_GEOMETRY;
         let shared = Shared::new();

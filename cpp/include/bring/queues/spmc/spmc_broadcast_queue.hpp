@@ -2,7 +2,6 @@
 
 #include "bring/detail/batch_fill.hpp"
 #include "bring/queues/queue_options.hpp"
-#include "bring/queues/spmc/detail/broadcast_publication.hpp"
 
 #include <algorithm>
 #include <array>
@@ -23,8 +22,7 @@
 namespace bring::detail
 {
 
-template <typename T, std::size_t Capacity, QueueOptions Geometry, std::unsigned_integral Counter = std::size_t,
-          SpmcPublication Layout = SpmcPublication::two_tier, SpmcPublicationBanks Banks = {}>
+template <typename T, std::size_t Capacity, QueueOptions Geometry, std::unsigned_integral Counter = std::size_t>
 class BasicSpmcBroadcastQueue
 {
     static constexpr std::size_t reclamation_segments = Geometry.reclamation_segments;
@@ -41,20 +39,24 @@ class BasicSpmcBroadcastQueue
     static constexpr std::size_t segment_size = Capacity / reclamation_segments;
     static constexpr std::size_t closed_bit = std::size_t{1} << (std::numeric_limits<std::size_t>::digits - 1);
 
-    using Publication = BroadcastPublication<Capacity, Geometry, Counter, Layout, Banks>;
+    struct alignas(cache_line_size) Cursor
+    {
+        std::atomic<Counter> value{0};
+    };
     struct alignas(cache_line_size) Segment
     {
         // High bit closes new registration; low bits count existing pins.
         std::atomic<std::size_t> pins{closed_bit};
         Counter begin = 0; // Written while closed and empty, read only while pinned.
     };
-    static_assert(sizeof(Segment) == cache_line_size);
+    static_assert(sizeof(Cursor) == cache_line_size && sizeof(Segment) == cache_line_size);
 
     struct State
     {
         using PayloadArray = T[Capacity];
         static constexpr auto payload_alignment = std::align_val_t{std::max(cache_line_size, alignof(T))};
-        Publication publication;
+        Cursor published_tail;
+        Cursor published_block_end;
         std::array<Segment, reclamation_segments> segments;
         // Cold count bounds all registrations, including ones still in progress.
         // The immutable allocation pointer shares this cold line. Endpoints
@@ -77,6 +79,29 @@ class BasicSpmcBroadcastQueue
         State(const State &) = delete;
         State &operator=(const State &) = delete;
 
+        void publish(Counter begin, std::size_t count) noexcept
+        {
+            const auto end = static_cast<Counter>(begin + count);
+            published_tail.value.store(end, std::memory_order_release);
+            if ((end & (publication_block - 1)) < count)
+                published_block_end.value.store(static_cast<Counter>(end & ~(publication_block - 1)), std::memory_order_release);
+        }
+
+        bool refresh_publication(Counter pos, Counter &published) const noexcept
+        {
+            const auto boundary = published_block_end.value.load(std::memory_order_acquire);
+            if (has_published_items(boundary, pos))
+            {
+                published = boundary;
+                return true;
+            }
+            const auto tail = published_tail.value.load(std::memory_order_acquire);
+            if (!has_published_items(tail, pos))
+                return false;
+            published = tail;
+            return true;
+        }
+
         void transfer_pin(std::size_t from, std::size_t to) noexcept
         {
             // The old pin protects the new segment until this handoff completes.
@@ -84,11 +109,16 @@ class BasicSpmcBroadcastQueue
             segments[from].pins.fetch_sub(1, std::memory_order_release);
         }
     };
-    static_assert(sizeof(State) == (reclamation_segments + Publication::line_count + 1) * cache_line_size);
+    static_assert(sizeof(State) == (reclamation_segments + 3) * cache_line_size);
 
     static constexpr std::size_t forward_distance(Counter end, Counter begin) noexcept
     {
         return static_cast<Counter>(end - begin);
+    }
+    static constexpr bool has_published_items(Counter end, Counter begin) noexcept
+    {
+        const auto count = forward_distance(end, begin);
+        return count != 0 && count <= Capacity;
     }
     static constexpr std::size_t segment_index(Counter pos) noexcept
     {
@@ -100,9 +130,7 @@ class BasicSpmcBroadcastQueue
     static constexpr std::size_t capacity = Capacity;
     static constexpr std::size_t reader_segment_size = segment_size;
     static constexpr std::size_t publication_block_size = publication_block;
-    static constexpr std::size_t publication_bank_width = Publication::bank_width;
-    static constexpr std::size_t publication_bank_count = Publication::bank_count;
-    static constexpr std::size_t control_storage_bytes = sizeof(State);
+    static constexpr std::size_t control_storage_bytes = (reclamation_segments + 3) * cache_line_size;
     BasicSpmcBroadcastQueue() = delete;
 
     class alignas(cache_line_size) Writer
@@ -143,7 +171,7 @@ class BasicSpmcBroadcastQueue
         void commit(State &state, Counter begin, std::size_t count) noexcept
         {
             pos_ = static_cast<Counter>(begin + count);
-            state.publication.publish(begin, count);
+            state.publish(begin, count);
         }
 
         std::size_t writable_batch(std::size_t requested) noexcept
@@ -169,8 +197,7 @@ class BasicSpmcBroadcastQueue
             const auto begin = pos_;
             auto &state = *owner_;
             std::construct_at(slot(begin), std::forward<Args>(args)...);
-            pos_ = static_cast<Counter>(begin + 1);
-            state.publication.publish_one(begin, pos_);
+            commit(state, begin, 1);
             return true;
         }
 
@@ -272,7 +299,7 @@ class BasicSpmcBroadcastQueue
         {
             if (pos_ != limit_) [[likely]]
                 return true;
-            if (pos_ == published_ && !owner_->publication.refresh(pos_, published_))
+            if (pos_ == published_ && !owner_->refresh_publication(pos_, published_))
                 return false;
             // Never pin an unwritten next segment: doing so could prevent the
             // producer from entering it. Keep the old pin while caught up.
@@ -374,7 +401,7 @@ class BasicSpmcBroadcastQueue
                     continue;
 
                 const auto begin = segment.begin;
-                const auto tail = state.publication.subscription_tail(begin);
+                const auto tail = state.published_tail.value.load(std::memory_order_acquire);
                 assert(forward_distance(tail, begin) <= Capacity);
                 auto end = static_cast<Counter>(begin + segment_size);
                 if (tail != begin)

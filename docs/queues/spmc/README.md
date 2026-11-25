@@ -6,19 +6,6 @@ Segment pins protect the payload while readers borrow it. Two publication
 cursors mark the end of the initialized prefix. New readers can join a running
 producer.
 
-C++ offers two further publication layouts. All three expose the same writer,
-reader and subscription operations and share the segment pin protocol.
-
-| C++ queue | First load on publication refill | Fallback | Publication bytes at eight banks and 64-byte lines |
-| --- | --- | --- | ---: |
-| `SpmcBroadcastQueue` | Global completed-block end | Global exact tail | 128 |
-| `BankedCoarseSpmcBroadcastQueue` | Completed-block end for the next unread record's bank | Global exact tail | 576 |
-| `BankedSpmcBroadcastQueue` | Completed-block end for the next unread record's bank | Exact tail for the same bank | 1,024 |
-
-A reader consumes its acquired range using its local position and limit.
-Both banked readers compute the bank only on refill. A successful grant can
-span multiple banks. [Bank mapping, publication and tail subscriptions](publication-banking.md)
-
 ## API and storage
 
 ```cpp
@@ -39,24 +26,6 @@ The optional third template argument accepts the same named fields as the
 segments. The default count is four, or two for a two-slot queue. The default
 publication block contains eight items or one segment, whichever is smaller.
 The number of subscribers is determined at runtime.
-
-The banked types also accept a fourth template argument, `SpmcPublicationBanks`.
-For example, this configuration rotates after sixteen records, with coarse
-publication every eight and eight independently aligned coarse/fine pairs.
-
-```cpp
-#include <bring/banked_spmc_broadcast_queue.hpp>
-
-using Queue = bring::BankedSpmcBroadcastQueue<int, 16384,
-    {.reclamation_segments = 4, .publication_block = 8},
-    {.bank_width = 16, .bank_count = 8}>;
-```
-
-Both banking parameters are powers of two. The width is at least the coarse
-stride, and `bank_width * bank_count` fits within the ring. A zero width
-selects the coarse stride. A zero count selects eight banks or the number of
-bank-width intervals in the ring, whichever is smaller. The global-fine
-variant accepts the same parameters through `<bring/banked_coarse_spmc_broadcast_queue.hpp>`.
 
 `Writer` and `Reader` are move-only and individually confined to one thread at a
 time. The copyable `Subscriptions` handle supports concurrent `try_subscribe()`
@@ -137,8 +106,7 @@ leaves the current segment open, so readers can still register while it is full.
 
 A new reader first reserves a slot in a cold registration count, then CAS-pins an
 open segment with acquire ordering. Only after success does it read `begin` and
-acquire the exact tail. The fully banked queue scans its fine cursors for the
-furthest committed end in the pinned window. If the writer has moved farther ahead, registration
+the exact publication cursor. If the writer has moved farther ahead, registration
 pins the segment containing the last item of that snapshot before dropping the
 original pin. For an opened but empty segment, it retains the original pin.
 This preserves tail subscription without ever pinning an unentered future segment.
@@ -176,9 +144,7 @@ The central safety argument is inductive over segment transitions:
    incarnation. A reader must separately acquire publication before it can read
    payload there.
 4. **Publication orders payload reads; unpinning orders reuse.** Both cursors are
-   release-stored after construction in the global two-tier queue. Each banked
-   queue publishes through the cursors selected for the initialized range.
-   Readers acquire a cursor before reading its
+   release-stored after construction. Readers acquire a cursor before reading its
    certified prefix. All callback reads precede their eventual release decrement.
    Between opening and reuse, count changes are RMWs, so the producer's acquire of
    zero synchronizes with the releases of all departing readers, not just the
@@ -195,9 +161,8 @@ below half its range. A held pin prevents a live reader from being lapped; reade
 accept only acquired distances in `[1, N]`. Acquiring admission also orders the
 subscriber after the publications preceding that incarnation's opening, so a
 subscriber paused across arbitrary earlier laps does not accept an ancient coarse
-cursor. The baseline updates its global coarse cursor at least every publication
-block. The banked variants revisit each coarse bank within one bank rotation.
-Cached limits end at a segment boundary,
+cursor. The coarse cursor is refreshed at least every publication block, and that
+block fits within a reclamation segment. Cached limits end at a segment boundary,
 so one common-path check covers both availability and a required pin transfer.
 
 ## Expected costs and tradeoffs
@@ -214,9 +179,9 @@ cursor intervals.
 | Cached item read | None |
 | Reader publication refresh | Coarse acquire load; exact acquire load only on fallback |
 | Reader segment transition | One relaxed increment and one release decrement |
-| Registration/destruction | Cold registration count, pin changes, shared ownership and an admission scan. Fully banked registration also scans the fine banks. |
+| Registration/destruction | Cold registration count, pin changes, shared ownership; registration also scans admission words |
 
-The two global cursors use 128 bytes at 64-byte alignment. Four segment records use
+The two cursors use 128 bytes at 64-byte alignment. Four segment records use
 256 bytes; the cold registration counter uses another 64. Thus control records
 total 448 bytes, independent of subscriber count, including the allocation pointer
 on the cold registration line. The shared-ownership control block is additional.
@@ -238,8 +203,6 @@ cursors, at the cost of producer scanning and a different registration protocol.
 Coarse publication helps when readers lag far enough to use it. Caught-up readers
 still load the fine cursor, and payload lines can still bounce when the producer
 and readers access adjacent items. No cursor arrangement removes that cost.
-The publication design note compares ways to distribute the coarse and fine
-cursors across cache lines. [Publication banking options](publication-banking.md)
 
 ## Assembly and verification
 

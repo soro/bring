@@ -1,3 +1,5 @@
+#include "bring/banked_coarse_spmc_broadcast_queue.hpp"
+#include "bring/banked_spmc_broadcast_queue.hpp"
 #include "bring/buffers/spmc/inline_header_spmc_byte_ring.hpp"
 #include "bring/buffers/spmc/size_weighted_spmc_byte_ring.hpp"
 #include "bring/buffers/spsc/record_banked_spsc_byte_ring.hpp"
@@ -51,6 +53,14 @@ template <typename Queue> static void check_work_queue()
     require(out.value == 42);
 }
 
+template <typename Queue> static void check_broadcast_queue()
+{
+    auto [writer, subscriptions] = Queue::create();
+    auto reader = subscriptions.try_subscribe();
+    require(reader.has_value());
+    check_two_slot_queue(writer, *reader);
+}
+
 template <typename Writer, typename Reader> static void check_byte_record(Writer &writer, Reader &reader)
 {
     require(writer.try_write(1, [](std::span<std::byte> bytes) noexcept { bytes.front() = std::byte{42}; }));
@@ -78,12 +88,9 @@ int main()
     }
     check_work_queue<bring::MaskedMpmcQueue<Payload, 4, 2, 2>>();
     check_work_queue<bring::RotatingMaskedMpmcQueue<Payload, 4, 2, 2>>();
-    {
-        auto [writer, subscriptions] = bring::SpmcBroadcastQueue<Payload, 2>::create();
-        auto reader = subscriptions.try_subscribe();
-        require(reader.has_value());
-        check_two_slot_queue(writer, *reader);
-    }
+    check_broadcast_queue<bring::SpmcBroadcastQueue<Payload, 2>>();
+    check_broadcast_queue<bring::BankedCoarseSpmcBroadcastQueue<Payload, 2>>();
+    check_broadcast_queue<bring::BankedSpmcBroadcastQueue<Payload, 2>>();
     {
         using Banked = bring::BankedSpscQueue<Payload, 2>;
         static_assert(std::is_same_v<Banked, bring::SpscQueue<Payload, 2>>);

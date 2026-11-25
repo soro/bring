@@ -15,6 +15,12 @@ struct QueueOptions
     std::size_t cache_line_size = 64;
 };
 
+struct SpmcPublicationBanks
+{
+    std::size_t bank_width = 0; // Consecutive records per bank. Zero selects the coarse publication stride.
+    std::size_t bank_count = 0; // Zero selects up to eight banks that fit in one ring lap.
+};
+
 namespace detail
 {
 template <std::size_t Capacity, QueueOptions Options, std::size_t DefaultBlock>

@@ -1,3 +1,5 @@
+#include "bring/queues/spmc/banked_coarse_spmc_broadcast_queue.hpp"
+#include "bring/queues/spmc/banked_spmc_broadcast_queue.hpp"
 #include "bring/queues/spmc/spmc_broadcast_queue.hpp"
 
 #include "../typed_copy_in.hpp"
@@ -5,6 +7,7 @@
 
 #include <array>
 #include <atomic>
+#include <barrier>
 #include <chrono>
 #include <cstdint>
 #include <gtest/gtest.h>
@@ -23,7 +26,15 @@ using WrapQueue = bring::detail::BasicSpmcBroadcastQueue<T, Capacity, Options, s
 template <std::size_t Segments, std::size_t Block>
 using WrapGeometry = WrapQueue<std::uint64_t, 16, bring::QueueOptions{.reclamation_segments = Segments, .publication_block = Block}>;
 
-using Geometries = ::testing::Types<Queue, WrapGeometry<4, 2>, WrapGeometry<2, 1>, WrapGeometry<8, 2>, WrapGeometry<16, 1>>;
+using bring::detail::SpmcPublication;
+template <typename T, SpmcPublication Publication, bring::SpmcPublicationBanks Banks = {.bank_width = 4, .bank_count = 4}>
+using BankedWrapQueue = bring::detail::BasicSpmcBroadcastQueue<T, 64, bring::QueueOptions{.reclamation_segments = 2, .publication_block = 2}, std::uint8_t, Publication, Banks>;
+using CoarseWrap = BankedWrapQueue<std::uint64_t, SpmcPublication::banked_coarse>;
+using PairedWrap = BankedWrapQueue<std::uint64_t, SpmcPublication::banked_pairs>;
+static_assert(CoarseWrap::control_storage_bytes == (2 + 1 + 4 + 1) * 64);
+static_assert(PairedWrap::control_storage_bytes == (2 + 1 + 4 + 4) * 64);
+
+using Geometries = ::testing::Types<Queue, WrapGeometry<4, 2>, WrapGeometry<2, 1>, WrapGeometry<8, 2>, WrapGeometry<16, 1>, CoarseWrap, PairedWrap>;
 template <typename T> class Spmc : public ::testing::Test
 {
 };
@@ -184,6 +195,124 @@ TYPED_TEST(Spmc, CopyBatchAndMovesReleaseExactlyOnePin)
     reader.reset();
     for (std::uint64_t i = 0; i < 1024; ++i)
         ASSERT_TRUE(writer.try_write(i));
+}
+
+template <typename T> class SpmcBanked : public ::testing::Test
+{
+};
+constexpr bring::SpmcPublicationBanks full_lap{.bank_width = 32, .bank_count = 2};
+using BankedGeometries =
+    ::testing::Types<CoarseWrap, PairedWrap, BankedWrapQueue<std::uint64_t, SpmcPublication::banked_coarse, full_lap>, BankedWrapQueue<std::uint64_t, SpmcPublication::banked_pairs, full_lap>>;
+TYPED_TEST_SUITE(SpmcBanked, BankedGeometries);
+
+TYPED_TEST(SpmcBanked, ParkedReadersDrainPastWrapAndFinalPartialBank)
+{
+    // Readers join at different offsets around a uint8_t wrap. The writer
+    // stops at an odd position, so only the exact tier can grant its last item.
+    constexpr std::array<std::uint64_t, 4> positions{1018, 1020, 1024, 1041};
+    std::vector<typename TypeParam::Reader> readers;
+    {
+        auto [writer, subscriptions] = TypeParam::create();
+        for (std::uint64_t pos = 0; pos < positions.front(); ++pos)
+            ASSERT_TRUE(writer.try_write(pos));
+        for (std::size_t i = 0; i < positions.size(); ++i)
+        {
+            auto reader = subscriptions.try_subscribe();
+            ASSERT_TRUE(reader);
+            readers.push_back(std::move(*reader));
+            if (i + 1 < positions.size())
+            {
+                auto next = positions[i];
+                const auto count = positions[i + 1] - next;
+                ASSERT_EQ(writer.produce_batch(count,
+                                               [&](auto slots) noexcept
+                                               {
+                                                   for (auto &slot : slots)
+                                                       slot = next++;
+                                               }),
+                          count);
+            }
+        }
+    }
+    for (std::size_t i = 0; i < readers.size(); ++i)
+    {
+        std::uint64_t value;
+        for (auto pos = positions[i]; pos < positions.back(); ++pos)
+        {
+            ASSERT_TRUE(readers[i].try_read(value));
+            ASSERT_EQ(value, pos);
+        }
+        EXPECT_FALSE(readers[i].try_read(value));
+    }
+}
+
+TYPED_TEST(SpmcBanked, TailSubscriptionRacingBatchSelectsAWholeCommit)
+{
+    // Some commits revisit a bank in a single write, others stop inside a
+    // coarse block. All fit within one 32-record reclamation segment.
+    constexpr std::array<std::size_t, 7> sizes{32, 29, 3, 3, 29, 17, 15};
+    constexpr std::size_t rounds = 16 * sizes.size(); // Eight full uint8_t wraps.
+    auto [writer, subscriptions] = TypeParam::create();
+    auto previous = subscriptions.try_subscribe();
+    ASSERT_TRUE(previous);
+    std::barrier phase{2};
+    std::thread producer(
+        [&]
+        {
+            std::uint64_t begin = 0;
+            for (std::size_t i = 0; i < rounds; ++i)
+            {
+                const auto count = sizes[i % sizes.size()];
+                std::array<std::uint64_t, 32> input;
+                for (std::size_t j = 0; j < count; ++j)
+                    input[j] = begin + j;
+                phase.arrive_and_wait();
+                EXPECT_EQ(writer.write_batch(std::span(input).first(count)), count);
+                phase.arrive_and_wait();
+                begin += count;
+            }
+        });
+
+    auto check_remainder = [](auto &reader, std::uint64_t next, std::uint64_t end)
+    {
+        std::uint64_t value;
+        for (; next != end; ++next)
+        {
+            ASSERT_TRUE(reader.try_read(value));
+            ASSERT_EQ(value, next);
+        }
+        EXPECT_FALSE(reader.try_read(value));
+    };
+    std::size_t joined = 0;
+    std::uint64_t begin = 0;
+    for (std::size_t i = 0; i < rounds; ++i)
+    {
+        const auto end = begin + sizes[i % sizes.size()];
+        phase.arrive_and_wait();
+        auto racing = subscriptions.try_subscribe();
+        phase.arrive_and_wait();
+        if (racing)
+        {
+            ++joined;
+            // Registration may select either endpoint of this commit. A
+            // partial prefix in one fine bank must never become a join point.
+            std::uint64_t value;
+            if (racing->try_read(value))
+            {
+                EXPECT_EQ(value, begin);
+                check_remainder(*racing, begin + 1, end);
+            }
+        }
+        if (previous)
+            check_remainder(*previous, begin, end);
+        previous = subscriptions.try_subscribe();
+        EXPECT_TRUE(previous);
+        if (previous)
+            check_remainder(*previous, end, end);
+        begin = end;
+    }
+    producer.join();
+    EXPECT_GT(joined, 0u);
 }
 
 TEST(SpmcBatch, SubscribersSeeOnlyCommittedPrefixAtSegmentTransition)
@@ -481,6 +610,11 @@ TEST(SpmcConcurrent, BroadcastAcrossCounterWrap)
 {
     concurrent_broadcast<WrapQueue<Payload, 16, test_geometry>>();
 }
+TEST(SpmcConcurrent, BankedBroadcastAcrossCounterWrap)
+{
+    concurrent_broadcast<BankedWrapQueue<Payload, SpmcPublication::banked_coarse>>();
+    concurrent_broadcast<BankedWrapQueue<Payload, SpmcPublication::banked_pairs>>();
+}
 TEST(SpmcConcurrent, TwoSingleItemSegments)
 {
     concurrent_broadcast<WrapQueue<Payload, 2, bring::QueueOptions{.reclamation_segments = 2, .publication_block = 1}>>();
@@ -490,10 +624,15 @@ TEST(SpmcConcurrent, LargerSegments)
     concurrent_broadcast<bring::SpmcBroadcastQueue<Payload, 1024>>();
 }
 
-TEST(SpmcConcurrent, RegistrationChurnWithNoPermanentReader)
+using ChurnGeometries = ::testing::Types<WrapQueue<Payload, 16, test_geometry>, BankedWrapQueue<Payload, SpmcPublication::banked_coarse>, BankedWrapQueue<Payload, SpmcPublication::banked_pairs>>;
+template <typename T> class SpmcChurn : public ::testing::Test
 {
-    using Q = WrapQueue<Payload, 16, test_geometry>;
-    auto [writer, subscriptions] = Q::create();
+};
+TYPED_TEST_SUITE(SpmcChurn, ChurnGeometries);
+
+TYPED_TEST(SpmcChurn, RegistrationChurnWithNoPermanentReader)
+{
+    auto [writer, subscriptions] = TypeParam::create();
     std::atomic<bool> failed{false}, done{false};
     std::atomic<unsigned> registered{0};
     std::thread producer(

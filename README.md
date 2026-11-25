@@ -7,7 +7,7 @@ and let callers fill or borrow the payload in place.
 | Use case | Fixed-size queues | Variable-length byte buffers |
 | --- | --- | --- |
 | One writer, one reader (SPSC) | [Banked and two-tier publication](docs/queues/spsc/README.md) | [Record banking with computed or cached segment addresses](docs/buffers/spsc/README.md) |
-| One writer, each subscriber receives every record (SPMC broadcast) | [`SpmcBroadcastQueue`](docs/queues/spmc/README.md) | [Size-weighted banking and inline headers](docs/buffers/spmc/README.md) |
+| One writer, each subscriber receives every record (SPMC broadcast) | [Two-tier publication and the C++ banked variants](docs/queues/spmc/README.md) | [Size-weighted banking and inline headers](docs/buffers/spmc/README.md) |
 | Multiple producers, each item goes to one consumer (MPMC work sharing) | [Automatic ticket rotation](docs/queues/mpmc/README.md) or [caller-scheduled reset](docs/queues/mpmc/masked.md) | |
 
 In the broadcast byte buffers, `SizeWeightedSpmcByteRing` packs frames tightly.
@@ -69,8 +69,8 @@ Bring build only needs the library and, when enabled, its correctness tests.
 
 ## Mojo
 
-Use Mojo 1.2.0 and add `mojo/` to the import path. All nine active designs
-are available. Move a writer or reader to its worker, copy a subscription handle
+Use Mojo 1.2.0 and add `mojo/` to the import path. Its typed broadcast queue
+uses global two-tier publication. Move a writer or reader to its worker, copy a subscription handle
 to admit broadcast readers, or distribute a fixed set of MPMC endpoints.
 Typed queues lend the actual slot through `try_fill_slot` and `try_consume_ref`.
 Typed writers also accept a value-returning factory. Byte writers lend the final

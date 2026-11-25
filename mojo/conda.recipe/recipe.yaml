@@ -1,0 +1,37 @@
+context:
+  mojo_version: "1.2.0"
+
+package:
+  name: bring
+  version: "0.1.0"
+
+source:
+  path: ../..
+
+build:
+  number: 0
+  noarch: generic
+  script:
+    - mkdir -p "$PREFIX/lib/mojo"
+    - mojo precompile mojo/bring -o "$PREFIX/lib/mojo/bring.mojoc"
+
+requirements:
+  build:
+    - mojo-compiler ==${{ mojo_version }}
+  run:
+    - mojo-compiler ==${{ mojo_version }}
+
+tests:
+  - script:
+      - mojo run test_installed.mojo
+    files:
+      recipe:
+        - test_installed.mojo
+
+about:
+  summary: Bounded queues and byte buffers for transfer, broadcast, and work sharing in Mojo
+  repository: https://github.com/soro/bring
+  license: MIT OR Apache-2.0
+  license_file:
+    - LICENSE-MIT
+    - LICENSE-APACHE

@@ -278,6 +278,31 @@ to the absolute compiler path if it is outside your `PATH`.
 The suite covers single-threaded protocol cases, workers running concurrently
 through POSIX threads, and compile-time rejection of invalid API use.
 
+## Build the local Conda package
+
+The distribution and import names are both `bring`. To build the package from
+this checkout and run its tests against the installed library, start at the
+repository root and run
+
+```sh
+rattler-build build --recipe mojo/conda.recipe/recipe.yaml \
+  --output-dir build/mojo-conda -c https://conda.modular.com/max -c conda-forge
+```
+
+The package installs `bring.mojoc` for imports such as
+`from bring.queues import BankedSpscQueue`. The file holds compiler input
+that Mojo specializes for the application's types and target CPU when it builds
+the application. Its format depends on the compiler version, so the recipe
+pins the compiler that produces and reads it to 1.2.0.
+[Mojo precompile reference](https://mojolang.org/docs/cli/precompile/)
+
+When rebuilding the same Bring release for a new compiler, update
+`mojo_version` and increment `build.number` in the recipe. For a new Bring
+release, update `package.version` and reset `build.number` to zero.
+For a community-channel submission, use a Git URL pinned to the full commit ID
+or a source archive with its SHA-256 in place of the local source path.
+[Mojo package versioning](https://mojolang.org/docs/tools/packaging/#update-your-package)
+
 ## License
 
 The Mojo package shares Bring's [MIT or Apache-2.0 license](../LICENSE).

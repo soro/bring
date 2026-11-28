@@ -29,6 +29,7 @@ writer needs to reuse a segment that the subscriber still holds.
 | C++23 | [C++ reference and Doxygen build instructions](cpp/README.md). Generate HTML for the public types and their endpoint methods. |
 | Rust | [Rust API reference](rust/README.md#api-reference). Run `cargo doc -p bring --no-deps --open` from the repository root. |
 | Mojo | [Mojo API reference and examples](mojo/README.md#api-reference). The guide covers the endpoint methods and explains how to generate the compiler's JSON reference. |
+| OxCaml (experimental) | [Two-tier SPSC and SPMC broadcast queues](oxcaml/README.md) for ordinary values and [inline unboxed records](oxcaml/README.md#inline-records). |
 
 The design guides in the table above explain the algorithms shared by the
 three languages. The [SPSC proofs](proofs/README.md) model banked publication

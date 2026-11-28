@@ -1,0 +1,5 @@
+(library
+ (name bring)
+ (public_name bring)
+ (private_modules slots)
+ (flags (:standard -extension-universe beta)))

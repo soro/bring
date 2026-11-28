@@ -1,0 +1,24 @@
+#!/bin/sh
+set -eu
+
+package=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+prefix=$scratch/install
+
+cd "$package"
+dune build --root . --build-dir _build --profile release @install
+dune install --root . --build-dir _build --profile release --prefix "$prefix" bring
+
+# A separate workspace exercises the installed generator and library just as
+# a downstream Dune project would. No checkout-relative dependencies exist.
+mkdir "$scratch/client"
+cp test/installed_client/dune test/installed_client/dune-project \
+   test/installed_client/*.ml "$scratch/client/"
+cd "$scratch/client"
+test -x "$prefix/bin/bring-inline"
+export PATH="$prefix/bin:$PATH"
+export OCAMLPATH="$prefix/lib"
+dune build --root . --build-dir _build --profile release client.exe client.bc
+_build/default/client.exe
+ocamlrun _build/default/client.bc

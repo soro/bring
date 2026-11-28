@@ -1,0 +1,4 @@
+(executable
+ (name bring_inline)
+ (public_name bring-inline)
+ (package bring))

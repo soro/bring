@@ -1,0 +1,11 @@
+(executable
+ (name client)
+ (modes byte native)
+ (flags (:standard -extension-universe beta))
+ (libraries bring))
+
+(rule
+ (target message_queues.ml)
+ (action
+  (with-stdout-to %{target}
+   (run %{bin:bring-inline} Payloads.message))))

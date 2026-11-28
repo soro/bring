@@ -1,0 +1,55 @@
+(dirs :standard \ installed_client)
+
+(library
+ (name test_domain)
+ (modules test_domain)
+ (flags (:standard -extension-universe beta -alert -do_not_spawn_domains))
+ (libraries unix))
+
+(test
+ (name test_queues)
+ (modules test_queues)
+ (flags (:standard -extension-universe beta))
+ (libraries bring unix test_domain))
+
+(test
+ (name test_inline)
+ (modules test_inline payloads raw_messages managed_messages)
+ (modes native)
+ (flags (:standard -extension-universe beta))
+ (libraries bring unix stdlib_upstream_compatible test_domain))
+
+(test
+ (name test_broadcast_registration)
+ (modules test_broadcast_registration)
+ (flags (:standard -extension-universe beta))
+ (libraries bring unix test_domain))
+
+(rule
+ (target raw_messages.ml)
+ (action (with-stdout-to %{target} (run %{bin:bring-inline} Payloads.descriptor))))
+
+(rule
+ (target managed_messages.ml)
+ (action (with-stdout-to %{target} (run %{bin:bring-inline} Payloads.message))))
+
+(rule
+ (target bad_inline.ml)
+ (action (with-stdout-to %{target} (run %{bin:bring-inline} Unsafe_payload.t))))
+
+(rule
+ (target unsafe_payload.cmi)
+ (action (run %{ocamlc} -extension-universe beta -c -o %{target} %{dep:modes/unsafe_payload.mli})))
+
+(rule
+ (alias runtest)
+ (deps
+  (glob_files modes/*.ml)
+  unsafe_payload.cmi
+  bad_inline.ml
+  payloads.ml
+  raw_messages.ml
+  %{lib:bring:bring__Spsc_queue.cmi}
+  %{lib:bring:bring__Spmc_broadcast_queue.cmi})
+ (action
+  (run sh %{dep:check_modes.sh} %{ocamlc} %{lib:bring:bring.cmi})))

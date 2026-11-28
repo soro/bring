@@ -1,0 +1,15 @@
+(lang dune 3.17)
+(name bring)
+(version 0.1.0)
+(generate_opam_files true)
+(subst disabled)
+(source (github soro/bring))
+(authors "Soeren Roerden and the Bring contributors")
+(maintainers "Soeren Roerden (@soro)")
+
+(package
+ (name bring)
+ (license "MIT OR Apache-2.0")
+ (synopsis "Experimental OxCaml bounded SPSC and broadcast queues")
+ (description "Single-writer queues for point-to-point delivery and broadcast, with support for inline records.")
+ (depends (oxcaml-compiler (= 5.4.0-ox9))))

@@ -167,8 +167,8 @@ subscriber's callback run the subscription cleanup.
 
 ## Install from source
 
-Use an opam switch with OxCaml 5.4.0-ox9. The package requires Dune 3.17 or
-later. [OxCaml compiler package](https://github.com/oxcaml/opam-repository/blob/main/packages/oxcaml-compiler/oxcaml-compiler.5.4.0-ox9/opam)
+Use an opam switch with OxCaml 5.4.0-ox9. Opam selects a Dune version
+compatible with that switch. [OxCaml compiler package](https://github.com/oxcaml/opam-repository/blob/main/packages/oxcaml-compiler/oxcaml-compiler.5.4.0-ox9/opam)
 
 From the root of a Bring checkout, tell opam which directory contains the
 package.
@@ -182,8 +182,9 @@ directory containing `bring.opam`. Both paths install the `bring` library
 and the `bring-inline` generator. Downstream Dune targets link
 `(libraries bring)`. [Inline record example](#inline-records)
 
-With an independently installed OxCaml toolchain and Dune 3.17 or later,
-you can also install directly from the package directory.
+With an independently installed OxCaml toolchain, you can also install
+directly from the package directory. The source release was tested with
+Dune 3.24.2.
 
 ```sh
 dune build --profile release @install

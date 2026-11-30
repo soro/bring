@@ -19,7 +19,7 @@ integration_tests = {
         name = name,
         crate_root = src,
         edition = "2024",
-        srcs = [src],
+        srcs = [src, "tests/support/mod.rs"],
         deps = [":bring"],
     )
     for name, src in integration_tests.items()

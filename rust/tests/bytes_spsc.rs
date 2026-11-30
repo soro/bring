@@ -1,9 +1,13 @@
+mod support;
+
 use bring::buffers::spsc::{
     CachedRecordBankedSpscByteRing, Reader, RecordBankedSpscByteRing, RecordBanking, Writer,
 };
 use bring::{ReaderOf, WriterOf};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::AtomicBool;
 use std::thread;
+use support::Worker;
 
 const SIZES: [usize; 12] = [0, 1, 9, 30, 4, 11, 2, 6, 47, 1, 3, 61];
 
@@ -126,19 +130,29 @@ fn transfer<const K: usize>(
     assert!(reader.try_consume(|b| assert_eq!(b, &[0xaa; 61])));
     assert!(reader.try_consume(|b| assert_eq!(b, &[0x55; 61])));
 
-    let producer = thread::spawn(move || {
-        for n in 0..count {
-            while !writer.try_write_with(SIZES[n % SIZES.len()], |bytes| set_frame(n, bytes)) {
-                thread::yield_now();
+    let cancelled = AtomicBool::new(false);
+    thread::scope(|scope| {
+        let cancelled = &cancelled;
+        let producer = scope.spawn(move || {
+            let worker = Worker::new("writer", cancelled);
+            for n in 0..count {
+                while !writer.try_write_with(SIZES[n % SIZES.len()], |bytes| set_frame(n, bytes)) {
+                    if !worker.retry(n) {
+                        return;
+                    }
+                }
+            }
+        });
+        let worker = Worker::new("reader", cancelled);
+        'records: for n in 0..count {
+            while !reader.try_consume(|bytes| check_frame(n, bytes)) {
+                if !worker.retry(n) {
+                    break 'records;
+                }
             }
         }
+        support::join(producer);
     });
-    for n in 0..count {
-        while !reader.try_consume(|bytes| check_frame(n, bytes)) {
-            thread::yield_now();
-        }
-    }
-    producer.join().unwrap();
 }
 
 #[test]

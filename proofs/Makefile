@@ -13,18 +13,20 @@ ifneq ($(strip $(IRC11)),)
 LOADPATH += -Q "$(IRC11)/orc11" orc11 -Q "$(IRC11)/gpfsl" gpfsl -Q "$(IRC11)/gpfsl-examples" gpfsl.examples
 endif
 
-.PHONY: all check clean
+.PHONY: all check test-check-context clean
 .DELETE_ON_ERROR:
 
 all: $(OBJECTS)
 
-check: all
-	@report=$$($(CHECKER) $(COQCHK) -silent -o $(LOADPATH) $(MODULES) 2>&1); status=$$?; \
-	  printf '%s\n' "$$report"; \
-	  if [ "$$status" -ne 0 ]; then exit "$$status"; fi; \
-	  if ! printf '%s\n' "$$report" | grep -Fqx '* Axioms: <none>'; then \
-	    echo 'Expected coqchk to report an empty axiom list.' >&2; exit 1; \
-	  fi
+VERIFY_CONTEXT = sh ./check-context $(CHECKER) $(COQCHK) -silent -o
+
+check: all test-check-context
+	@$(VERIFY_CONTEXT) $(LOADPATH) $(MODULES)
+
+test-check-context:
+	@compile() { $(CHECKER) $(COQC) "$$@"; }; \
+	 verify() { $(VERIFY_CONTEXT) "$$@"; }; \
+	 . ./tests/check-context.sh
 
 spsc/%.vo: spsc/%.v
 	$(CHECKER) $(COQC) $(LOADPATH) "$<"

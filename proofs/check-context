@@ -1,0 +1,21 @@
+#!/bin/sh
+# coqchk can return success while recording assumptions in its context summary.
+set -eu
+report=$("$@" 2>&1) || {
+    status=$?
+    printf '%s\n' "$report" >&2
+    exit "$status"
+}
+printf '%s\n' "$report"
+
+for category in \
+    'Axioms' \
+    'Constants/Inductives relying on type-in-type' \
+    'Constants/Inductives relying on unsafe (co)fixpoints' \
+    'Inductives whose positivity is assumed'
+do
+    if ! printf '%s\n' "$report" | grep -Fxq "* $category: <none>"; then
+        printf 'Expected an empty coqchk section for %s.\n' "$category" >&2
+        exit 1
+    fi
+done

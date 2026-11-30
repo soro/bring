@@ -27,7 +27,7 @@ writer needs to reuse a segment that the subscriber still holds.
 | Language | Where to start |
 | --- | --- |
 | C++23 | [C++ reference and Doxygen build instructions](cpp/README.md). Generate HTML for the public types and their endpoint methods. |
-| Rust | [Rust API reference](rust/README.md#api-reference). Run `cargo doc -p bring --no-deps --open` from the repository root. |
+| Rust | [Rust API reference](rust/README.md#api-reference). Run `cargo doc -p bring-queues --no-deps --open` from the repository root. |
 | Mojo | [Mojo API reference and examples](mojo/README.md#api-reference). The guide covers the endpoint methods and explains how to generate the compiler's JSON reference. |
 | OxCaml (experimental) | [Two-tier SPSC and SPMC broadcast queues](oxcaml/README.md) for ordinary values and [inline unboxed records](oxcaml/README.md#inline-records). |
 
@@ -70,6 +70,8 @@ if (writer.try_write(42)) {
 
 ## Rust
 
+Use `bring-queues` in Cargo dependencies and `bring` in Rust code.
+
 ```rust
 use bring::queues::spsc::SpscQueue;
 
@@ -92,7 +94,7 @@ separate exact and completed-block publication cursors.
 
 ```sh
 cargo test --workspace
-cargo test -p bring --features loom
+cargo test -p bring-queues --features loom
 ```
 
 The `loom` feature switches typed SPSC and SPMC to model-only synchronization.

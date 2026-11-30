@@ -1,7 +1,9 @@
 # Bring for Rust
 
 Bring provides bounded SPSC queues, SPMC broadcast queues, MPMC work queues,
-and variable-length byte buffers. Move each endpoint to its worker. See the
+and variable-length byte buffers. Use `bring-queues` as the package name in
+`Cargo.toml` and `bring` in Rust imports such as `use bring::queues::spsc::SpscQueue;`.
+Move each endpoint to its worker. See the
 [project guide](https://github.com/soro/bring) for examples and design notes.
 
 ## API reference
@@ -9,13 +11,13 @@ and variable-length byte buffers. Move each endpoint to its worker. See the
 Build and open the searchable reference from the workspace root or this directory.
 
 ```sh
-cargo doc -p bring --no-deps --open
+cargo doc -p bring-queues --no-deps --open
 ```
 
 Omit `--open` to generate the files without launching a browser. Cargo writes
 the crate's landing page to `target/doc/bring/index.html` in the workspace.
 Start with `queues` for fixed-size values or `buffers` for variable-length
-records. Run `cargo test -p bring --doc` to check the examples in the reference.
+records. Run `cargo test -p bring-queues --doc` to check the examples in the reference.
 
 ## Naming configured endpoints
 
@@ -48,14 +50,14 @@ feature is enabled. Ordinary application code can panic when it creates a
 queue outside a model.
 
 Cargo combines features requested for the same dependency. Another crate can
-enable `bring/loom` for the entire application even when the application
+enable `bring-queues/loom` for the entire application even when the application
 requests Bring's default features. Keep Loom in a separate test invocation.
-Use `cargo tree -e features -i bring` in an application to see which dependency
+Use `cargo tree -e features -i bring-queues` in an application to see which dependency
 enabled it.
 
 ```sh
-cargo test -p bring
-cargo test -p bring --features loom --test typed_spsc_loom --test typed_spmc_loom
+cargo test -p bring-queues
+cargo test -p bring-queues --features loom --test typed_spsc_loom --test typed_spmc_loom
 ```
 
 ## License

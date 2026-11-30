@@ -1,10 +1,13 @@
 #![cfg(not(feature = "loom"))]
+mod support;
 
 use bring::queues::spmc::SpmcBroadcastQueue;
 use bring::{ReaderOf, WriterOf};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
 use std::thread;
+use support::Worker;
 
 #[test]
 fn joins_at_live_tail_even_when_it_is_exactly_at_a_segment_boundary() {
@@ -96,30 +99,39 @@ fn concurrent_late_joins_receive_complete_consecutive_suffixes() {
     // Start one subscriber before the producer, and let it join repeatedly
     // throughout the run. Stop each wait at the known final record.
     let first = joins.try_subscribe().unwrap();
+    let cancelled = AtomicBool::new(false);
     thread::scope(|scope| {
-        scope.spawn(move || {
+        let cancelled = &cancelled;
+        let producer = scope.spawn(move || {
+            let worker = Worker::new("writer", cancelled);
             for n in 0..TOTAL {
                 while writer.try_push([n, !n]).is_err() {
-                    thread::yield_now();
+                    if !worker.retry(n) {
+                        return;
+                    }
                 }
             }
         });
-        scope.spawn(move || {
+        let steady_reader = scope.spawn(move || {
+            let worker = Worker::new("steady reader", cancelled);
             for n in 0..TOTAL {
                 loop {
                     if let Some(record) = steady.try_pop() {
                         assert_eq!(record, [n, !n]);
                         break;
                     }
-                    thread::yield_now();
+                    if !worker.retry(n) {
+                        return;
+                    }
                 }
             }
         });
+        let worker = Worker::new("late subscriber", cancelled);
         let mut first = Some(first);
         let mut expected = None;
         // Sixty-four bounded attempts per registration let the churn reader
         // finish naturally if it joins immediately after the last publication.
-        for _ in 0..if cfg!(miri) { 4 } else { 2_000 } {
+        'registrations: for attempt in 0..if cfg!(miri) { 4 } else { 2_000 } {
             let mut reader = match first.take().or_else(|| joins.try_subscribe()) {
                 Some(r) => r,
                 None => continue,
@@ -127,7 +139,9 @@ fn concurrent_late_joins_receive_complete_consecutive_suffixes() {
             let mut previous = None;
             for _ in 0..64 {
                 let Some([n, complement]) = reader.try_pop() else {
-                    thread::yield_now();
+                    if !worker.retry(attempt) {
+                        break 'registrations;
+                    }
                     continue;
                 };
                 assert_eq!(complement, !n);
@@ -142,5 +156,7 @@ fn concurrent_late_joins_receive_complete_consecutive_suffixes() {
                 expected = Some(n + 1);
             }
         }
+        support::join(producer);
+        support::join(steady_reader);
     });
 }

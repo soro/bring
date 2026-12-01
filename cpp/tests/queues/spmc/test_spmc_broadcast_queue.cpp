@@ -496,14 +496,19 @@ TEST(SpmcConcurrent, RegistrationChurnWithNoPermanentReader)
     auto [writer, subscriptions] = Q::create();
     std::atomic<bool> failed{false}, done{false};
     std::atomic<unsigned> registered{0};
+    // Exclusive writer positions before and after publication, measured without counter wrap.
+    std::atomic<std::uint64_t> started{0}, completed{0};
     std::thread producer(
         [&]
         {
             RetryBudget budget;
             std::uint64_t sequence = 0;
             while (!done.load(std::memory_order_relaxed) && budget.retry(failed))
+            {
+                started.store(sequence + 1, std::memory_order_release);
                 if (writer.try_emplace(sequence))
-                    ++sequence;
+                    completed.store(++sequence, std::memory_order_release);
+            }
         });
     std::vector<std::thread> threads;
     for (unsigned id = 0; id < 4; ++id)
@@ -513,21 +518,25 @@ TEST(SpmcConcurrent, RegistrationChurnWithNoPermanentReader)
                 RetryBudget budget;
                 for (unsigned round = 0; round < 250 && budget.retry(failed); ++round)
                 {
-                    auto reader = subscriptions.try_subscribe();
-                    while (!reader && budget.retry(failed))
+                    std::optional<Q::Reader> reader;
+                    std::uint64_t earliest;
+                    do
+                    {
+                        earliest = completed.load(std::memory_order_acquire);
                         reader = subscriptions.try_subscribe();
+                    } while (!reader && budget.retry(failed));
                     if (!reader)
                         return;
+                    auto latest = started.load(std::memory_order_acquire);
                     registered.fetch_add(1, std::memory_order_relaxed);
-                    std::optional<std::uint64_t> expected;
                     unsigned received = 0;
                     while (received < 25 && budget.retry(failed))
                         (void)reader->try_consume(
                             [&](const Payload &value) noexcept
                             {
-                                if (!value.valid() || (expected && *expected != value.sequence))
+                                if (!value.valid() || value.sequence < earliest || value.sequence > latest)
                                     failed.store(true, std::memory_order_relaxed);
-                                expected = value.sequence + 1;
+                                earliest = latest = value.sequence + 1;
                                 ++received;
                             });
                 }

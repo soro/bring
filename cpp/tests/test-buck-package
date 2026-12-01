@@ -1,0 +1,43 @@
+#!/bin/sh
+set -eu
+
+package=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+work=$(mktemp -d)
+buck=${BUCK2:-buck2}
+cleanup() {
+    if [ -f "$work/.buckroot" ]; then
+        (cd "$work" && "$buck" kill) >/dev/null 2>&1 || :
+    fi
+    rm -rf "$work"
+}
+trap cleanup EXIT
+
+"$buck" init "$work"
+cd "$work"
+mkdir -p third_party/bring
+cp "$package/BUCK" third_party/bring/
+cp -R "$package/include" third_party/bring/
+cp "$package/tests/test_header_smoke.cpp" client.cpp
+
+# Only the consumer's C++ toolchain and the prelude's Python bootstrap tool
+# are available. Any dependency on a Bring sibling or its toolchain fails.
+cat > toolchains/BUCK <<'BUCK'
+load("@prelude//toolchains:cxx.bzl", "system_cxx_toolchain")
+load("@prelude//toolchains:python.bzl", "system_python_bootstrap_toolchain")
+
+system_cxx_toolchain(
+    name = "cxx",
+    link_flags = ["--ld-path=ld"] if host_info().os.is_linux else [],
+    visibility = ["PUBLIC"],
+)
+system_python_bootstrap_toolchain(name = "python_bootstrap", visibility = ["PUBLIC"])
+BUCK
+cat > BUCK <<'BUCK'
+cxx_binary(
+    name = "client",
+    srcs = ["client.cpp"],
+    compiler_flags = ["-std=c++23"],
+    deps = ["//third_party/bring:bring"],
+)
+BUCK
+"$buck" run //:client

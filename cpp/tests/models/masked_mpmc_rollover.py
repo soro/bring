@@ -3,10 +3,12 @@
 
 Run with python3 cpp/tests/models/masked_mpmc_rollover.py. Two producers and two
 consumers share two slots. Each epoch lasts one lap to force frequent rollovers.
-A grant scan, a claim CAS, completion, and the serialized rollover are separate
-scheduling steps. A scan observes the union of the peer masks in one step.
-The model checks endpoint bindings and slot ownership. It abstracts the C++
-memory orders, per-row loads, payload bytes, and internal steps of the slow lock.
+A grant scan, a claim CAS, completion, and a call under the rotation flag are
+separate scheduling steps. A caller that rotates also rebinds in that step.
+A scan observes the union of the peer masks in one step. The model checks slot
+ownership and compares stored binding counts with the pairs held by endpoints.
+It abstracts the C++ memory orders, per-row loads, payload bytes, and internal
+steps of the slow lock.
 """
 
 from collections import deque
@@ -15,7 +17,8 @@ from typing import NamedTuple
 
 CAPACITY = 2
 FULL_MASK = (1 << CAPACITY) - 1
-PAIR_COUNT = 5
+ENDPOINT_COUNT = 4
+PAIR_COUNT = ENDPOINT_COUNT + 1
 ROLLOVERS = 6
 IDLE, PREPARED, CLAIMED = range(3)
 
@@ -37,20 +40,50 @@ class State(NamedTuple):
     released: int = 0
     writers: tuple = (Endpoint(), Endpoint())
     readers: tuple = (Endpoint(), Endpoint())
+    binding_counts: tuple = (ENDPOINT_COUNT,) + (0,) * (PAIR_COUNT - 1)
 
 
 class StaleClaim(AssertionError):
     """A resumed CAS successfully claimed a matching ticket from a different epoch."""
 
 
-def advance(s, writing, index):
+class BindingMismatch(AssertionError):
+    """The stored counts disagree with the pairs held by the endpoints."""
+
+
+def check_binding_counts(s):
+    expected = [0] * PAIR_COUNT
+    for endpoint in s.writers + s.readers:
+        expected[endpoint.pair] += 1
+    if s.binding_counts != tuple(expected):
+        raise BindingMismatch(f"stored {s.binding_counts}, endpoints hold {tuple(expected)}")
+
+
+def advance_epoch(s, old_pair, blind_reuse):
+    # The flag serializes pair selection and the caller's binding transfer.
+    if old_pair == s.pair:
+        if s.read != CAPACITY or s.released != FULL_MASK:
+            return None
+        assert s.write == CAPACITY and all(e.phase != CLAIMED for e in s.writers + s.readers)
+        pair = 1 - s.pair if blind_reuse else s.binding_counts.index(0)
+        s = s._replace(epoch=s.epoch + 1, pair=pair, write=0, read=0, ready=0, released=0)
+
+    counts = list(s.binding_counts)
+    assert counts[old_pair] > 0
+    counts[old_pair] -= 1
+    counts[s.pair] += 1
+    return s._replace(binding_counts=tuple(counts))
+
+
+def advance(s, writing, index, *, blind_reuse=False):
     endpoints = s.writers if writing else s.readers
     e = endpoints[index]
     # Any pair that is no longer active closed with both cursors at CAPACITY.
     front = (s.write if writing else s.read) if e.pair == s.pair else CAPACITY
     if e.phase == IDLE:
         if front == CAPACITY:
-            if e.pair == s.pair:
+            s = advance_epoch(s, e.pair, blind_reuse)
+            if s is None:
                 return None
             new = Endpoint(pair=s.pair)  # Adopt the active pair and discard all cached grants.
         else:
@@ -90,21 +123,6 @@ def advance(s, writing, index):
     return s._replace(writers=changed) if writing else s._replace(readers=changed)
 
 
-def rotate(s, respect_bindings=True):
-    if s.write != CAPACITY or s.read != CAPACITY or s.released != FULL_MASK:
-        return None
-    endpoints = s.writers + s.readers
-    assert all(e.phase != CLAIMED for e in endpoints)
-    if not any(e.pair == s.pair and e.phase == IDLE for e in endpoints):
-        return None  # Maintenance needs a caller bound to the current pair.
-    if respect_bindings:
-        pinned = {e.pair for e in endpoints}
-        pair = next(i for i in range(PAIR_COUNT) if i not in pinned)
-    else:
-        pair = 1 - s.pair  # Negative control: blind alternation can reuse a pinned pair.
-    return State(epoch=s.epoch + 1, pair=pair, writers=s.writers, readers=s.readers)
-
-
 def explore():
     start = State()
     pending = deque([start])
@@ -113,6 +131,7 @@ def explore():
     drained = 0
     while pending:
         s = pending.popleft()
+        check_binding_counts(s)
         if s.epoch == ROLLOVERS and s.released == FULL_MASK:
             drained += 1
             continue
@@ -128,10 +147,6 @@ def explore():
                     else:
                         state = state._replace(readers=tuple(sorted(state.readers)))
                     successors.append(state)
-        if s.epoch < ROLLOVERS:
-            state = rotate(s)
-            if state is not None:
-                successors.append(state)
         assert successors, f"undrained terminal state: {s}"
         transitions += len(successors)
         for state in successors:
@@ -142,27 +157,26 @@ def explore():
           f"{drained:,} drained terminal states after {ROLLOVERS} rollovers.")
 
 
+def take_steps(s, writing, index, count):
+    for _ in range(count):
+        s = advance(s, writing, index)
+        assert s is not None
+    return s
+
+
 def check_blind_reuse():
     # Keep reader 0 paused after it has acquired proof that ticket 0 is ready.
     # Reader 1 drains both epochs. Writer 0 supplies every item.
     s = State()
-
-    def step(writing, index, count):
-        nonlocal s
-        for _ in range(count):
-            s = advance(s, writing, index)
-            assert s is not None
-
     for epoch in range(2):
         if epoch:
-            step(True, 0, 1)   # Rebind to pair 1.
-            step(False, 1, 1)
+            s = take_steps(s, False, 1, 1)  # Adopt the pair writer 0 already rotated to.
         for ticket in range(CAPACITY):
-            step(True, 0, 3)   # Prepare, claim, publish.
+            s = take_steps(s, True, 0, 3)   # Prepare, claim, publish.
             if epoch == 0 and ticket == 0:
-                step(False, 0, 1)
-            step(False, 1, 3)  # Prepare, claim, retire.
-        s = rotate(s, respect_bindings=False)
+                s = take_steps(s, False, 0, 1)
+            s = take_steps(s, False, 1, 3)  # Prepare, claim, retire.
+        s = advance(s, True, 0, blind_reuse=True)
         assert s is not None
 
     assert s.ready == 0 and s.read == 0  # Nothing has been published in epoch 2.
@@ -174,8 +188,27 @@ def check_blind_reuse():
         raise AssertionError("negative control missed the stale read claim")
 
 
+def check_lost_binding_transfer():
+    # Drop both count updates at rotation. The total is still four, but the new
+    # active pair looks free even though the rotating writer now holds it.
+    drained = State()
+    for _ in range(CAPACITY):
+        drained = take_steps(drained, True, 0, 3)
+        drained = take_steps(drained, False, 0, 3)
+    rebound = advance(drained, True, 0)
+    assert rebound is not None and rebound.pair != drained.pair
+    check_binding_counts(rebound)
+    try:
+        check_binding_counts(rebound._replace(binding_counts=drained.binding_counts))
+    except BindingMismatch as error:
+        print(f"Lost binding transfer detected: {error}.")
+    else:
+        raise AssertionError("negative control missed the lost binding transfer")
+
+
 if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("run without -O to enable model assertions")
     check_blind_reuse()
+    check_lost_binding_transfer()
     explore()

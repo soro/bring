@@ -10,7 +10,6 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
-#include <mutex>
 #include <type_traits>
 #include <utility>
 
@@ -18,6 +17,7 @@ namespace bring
 {
 
 /// FIFO work queue with automatic ticket rotation. Each item goes to one consumer.
+/// Requires always-lock-free 64-bit atomics for ticket cursors and completion masks.
 ///
 /// Consumers claim in FIFO order and may finish in a different order. A stalled
 /// owner can hold up the head or prevent reuse of its slot. Keep each endpoint
@@ -61,10 +61,10 @@ template <class T, std::size_t Capacity, std::size_t Producers, std::size_t Cons
     struct State : Storage
     {
         std::array<CursorPair, endpoint_count + 1> pairs;
-        std::mutex rotation_mutex;
+        std::atomic_flag rotation_in_progress{};
         std::size_t active_pair_index = 0;
         // Each endpoint keeps its binding even when idle or abandoned. The
-        // rotation mutex protects the per-pair counts and the active index.
+        // rotation flag protects the per-pair counts and the active index.
         std::array<std::size_t, endpoint_count + 1> binding_counts{endpoint_count};
 
 #if __has_cpp_attribute(gnu::cold)
@@ -72,9 +72,13 @@ template <class T, std::size_t Capacity, std::size_t Producers, std::size_t Cons
 #endif
         bool try_advance_epoch(CursorPair *&bound_pair) noexcept
         {
-            std::unique_lock lock(rotation_mutex, std::try_to_lock);
-            if (!lock.owns_lock())
+            if (rotation_in_progress.test_and_set(std::memory_order_acquire))
                 return false;
+            struct ReleaseOnExit
+            {
+                std::atomic_flag &flag;
+                ~ReleaseOnExit() { flag.clear(std::memory_order_release); }
+            } release{rotation_in_progress};
 
             auto &current = pairs[active_pair_index];
             if (bound_pair == &current)

@@ -10,7 +10,11 @@
 namespace bring::detail
 {
 template <typename F, typename T>
-concept CountedBatchFill = std::is_nothrow_invocable_v<F, std::span<T>> && std::integral<std::invoke_result_t<F, std::span<T>>>;
+concept FullBatchCallback = std::is_nothrow_invocable_v<F, std::span<T>> && std::is_void_v<std::invoke_result_t<F, std::span<T>>>;
+
+template <typename F, typename T>
+concept CountedBatchFill = std::is_nothrow_invocable_v<F, std::span<T>> && std::integral<std::invoke_result_t<F, std::span<T>>> &&
+                          !std::same_as<std::remove_cv_t<std::invoke_result_t<F, std::span<T>>>, bool>;
 
 template <typename T, CountedBatchFill<T> F> std::size_t fill_prefix(std::span<T> slots, F &&fill) noexcept
 {

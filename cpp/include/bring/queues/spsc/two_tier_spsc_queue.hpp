@@ -1,6 +1,7 @@
 #pragma once
 
 #include "bring/detail/batch_fill.hpp"
+#include "bring/detail/two_tier_publication.hpp"
 #include "bring/queues/queue_options.hpp"
 
 #include <algorithm>
@@ -24,6 +25,8 @@ namespace bring::detail
 template <typename T, std::size_t Capacity, QueueOptions Geometry, std::unsigned_integral Counter = std::size_t>
 class BasicDualCursorSpscQueue
 {
+    using Publication = TwoTierPublication<Counter, Capacity, Geometry.publication_block, Geometry.cache_line_size>;
+
   public:
     /// Maximum number of payload slots.
     static constexpr std::size_t capacity = Capacity;
@@ -32,7 +35,7 @@ class BasicDualCursorSpscQueue
     /// Items per publication block.
     static constexpr std::size_t publication_block_size = Geometry.publication_block;
     /// Bytes occupied by the publication cursors.
-    static constexpr std::size_t publication_metadata_bytes = 2 * cache_line_size;
+    static constexpr std::size_t publication_metadata_bytes = sizeof(Publication);
     /// Size of the payload ring in bytes.
     static constexpr std::size_t payload_storage_bytes = Capacity * sizeof(T);
 
@@ -54,8 +57,7 @@ class BasicDualCursorSpscQueue
 
     struct State
     {
-        CounterLine exact;
-        CounterLine completed;
+        Publication publication;
         CounterLine reclaimed;
         // Starting this byte array's lifetime implicitly creates a T[Capacity]
         // array in its storage (C++ [intro.object]). Construct elements before
@@ -75,27 +77,6 @@ class BasicDualCursorSpscQueue
         {
             return std::launder(static_cast<T *>(storage(pos)));
         }
-
-        void publish(Counter begin, std::size_t count) noexcept
-        {
-            const auto end = static_cast<Counter>(begin + count);
-            exact.value.store(end, std::memory_order_release);
-            // Works for single items, batches crossing several boundaries, and
-            // counter rollover: count is bounded by Capacity, and B divides the
-            // unsigned counter modulus. Publish only the complete-block prefix.
-            if ((end & (publication_block_size - 1)) < count)
-                completed.value.store(static_cast<Counter>(end & ~(publication_block_size - 1)), std::memory_order_release);
-        }
-
-        Counter acquire(Counter pos) noexcept
-        {
-            // Try the infrequently written line on every exhausted cached range,
-            // including after a fine-grained fallback ended inside a block.
-            const auto boundary = completed.value.load(std::memory_order_acquire);
-            if (available(boundary, pos))
-                return boundary;
-            return exact.value.load(std::memory_order_acquire);
-        }
     };
 
     // Explicit unsigned reduction also handles small Counter types, whose
@@ -103,11 +84,6 @@ class BasicDualCursorSpscQueue
     static constexpr std::size_t distance(Counter end, Counter begin) noexcept
     {
         return static_cast<Counter>(end - begin);
-    }
-    static constexpr bool available(Counter end, Counter begin) noexcept
-    {
-        const auto count = distance(end, begin);
-        return count != 0 && count <= Capacity;
     }
 
     // A trivial copy constructor also guarantees that member lifetimes can be
@@ -145,9 +121,8 @@ class BasicDualCursorSpscQueue
 
         void commit(State &state, Counter begin, std::size_t count) noexcept
         {
-            const auto end = static_cast<Counter>(begin + count);
-            pos_ = end;
-            state.publish(begin, count);
+            pos_ = static_cast<Counter>(begin + count);
+            state.publication.publish(pos_, count);
         }
 
       public:
@@ -197,10 +172,10 @@ class BasicDualCursorSpscQueue
             return count;
         }
 
-        /// Lend contiguous slots to fill in place. Initialize every offered element.
+        /// Lend contiguous slots to a nonthrowing callback that initializes every element and returns void.
         /// Return the number published, or zero if no slots were offered.
-        template <typename F>
-            requires(std::is_trivially_default_constructible_v<T> && std::is_nothrow_invocable_v<F, std::span<T>>)
+        template <FullBatchCallback<T> F>
+            requires std::is_trivially_default_constructible_v<T>
         [[nodiscard]] std::size_t produce_batch(std::size_t requested, F &&fill) noexcept
         {
             return produce_up_to(requested,
@@ -211,8 +186,8 @@ class BasicDualCursorSpscQueue
                                  });
         }
 
-        /// The callback borrows contiguous writable slots and returns the initialized
-        /// prefix length. Zero or an out-of-range count publishes nothing.
+        /// The nonthrowing callback fills a prefix and returns its length as an integral type other than bool.
+        /// Zero or an out-of-range count publishes nothing.
         template <CountedBatchFill<T> F>
             requires std::is_trivially_default_constructible_v<T>
         [[nodiscard]] std::size_t produce_up_to(std::size_t requested, F &&fill) noexcept
@@ -260,14 +235,8 @@ class BasicDualCursorSpscQueue
             if (pos_ != limit_) [[likely]]
                 return true;
             release_completed();
-            if (pos_ == published_)
-            {
-                const auto observed = owner_->acquire(pos_);
-                // Reject positions that do not certify a forward prefix.
-                if (!available(observed, pos_))
-                    return false;
-                published_ = observed;
-            }
+            if (pos_ == published_ && !owner_->publication.try_acquire(pos_, published_))
+                return false;
             // One hot-path check covers both publication and reclamation bounds.
             // Keep the farther acquired frontier across segment transitions.
             limit_ = static_cast<Counter>(pos_ + std::min(distance(published_, pos_), distance(segment_end_, pos_)));
@@ -302,10 +271,9 @@ class BasicDualCursorSpscQueue
             return try_consume([&value](const T &source) noexcept { value = source; });
         }
 
-        /// Borrow up to the requested number of contiguous items and return the number consumed.
-        /// An empty result skips the callback.
-        template <typename F>
-            requires std::is_nothrow_invocable_v<F, std::span<const T>>
+        /// Lend the entire offered span to a nonthrowing callback returning void, then consume it.
+        /// Return the number consumed. A zero count skips the callback.
+        template <FullBatchCallback<const T> F>
         [[nodiscard]] std::size_t consume_batch(std::size_t requested, F &&consume) noexcept
         {
             assert(owner_);

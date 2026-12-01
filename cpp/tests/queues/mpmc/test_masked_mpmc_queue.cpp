@@ -423,6 +423,40 @@ TEST(RotatingMaskedMpmc, DormantMovedEndpointsCanSkipManyRotations)
     EXPECT_EQ(value.value, 42);
 }
 
+TEST(RotatingMaskedMpmc, ReadersFromDifferentEpochsCannotReuseCachedGrants)
+{
+    using Q = RotatingMaskedMpmcQueue<int, 2, 1, 3, 2, 1>;
+    auto q = Q::create();
+    auto &writer = q.writers[0];
+    auto &drain = q.readers[2];
+    int value = -1;
+    for (int epoch = 0; epoch < 5; ++epoch)
+    {
+        const int first = 2 * epoch;
+        ASSERT_TRUE(succeeds_on_retry([&] { return writer.try_emplace(first); }));
+        ASSERT_EQ(writer.try_emplace(first + 1), Q::Result::success);
+        // Each of the first two readers sees both tickets ready, claims only
+        // the first, and then stays bound to that epoch's pair.
+        auto &reader = epoch < 2 ? q.readers[epoch] : drain;
+        ASSERT_TRUE(succeeds_on_retry([&] { return reader.try_read(value); }));
+        ASSERT_EQ(value, first);
+        ASSERT_TRUE(succeeds_on_retry([&] { return drain.try_read(value); }));
+        ASSERT_EQ(value, first + 1);
+    }
+
+    // The last reader rotates into an empty epoch. Neither cached grant can
+    // authorize a read, either before or after its endpoint adopts the new pair.
+    ASSERT_EQ(drain.try_read(value), Q::Result::unavailable);
+    for (int i = 0; i < 2; ++i)
+        ASSERT_FALSE(succeeds_on_retry([&] { return q.readers[i].try_read(value); }));
+    for (int i = 0; i < 2; ++i)
+    {
+        ASSERT_TRUE(succeeds_on_retry([&] { return writer.try_emplace(10 + i); }));
+        ASSERT_EQ(q.readers[i].try_read(value), Q::Result::success);
+        EXPECT_EQ(value, 10 + i);
+    }
+}
+
 struct Message
 {
     std::uint32_t id;

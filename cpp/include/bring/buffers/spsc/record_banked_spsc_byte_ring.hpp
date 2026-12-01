@@ -1,5 +1,7 @@
 #pragma once
 
+#include "bring/detail/batch_fill.hpp"
+
 #include <array>
 #include <atomic>
 #include <bit>
@@ -142,11 +144,10 @@ class BasicSpscByteRing
         Writer(Writer &&) noexcept = default;
         Writer &operator=(Writer &&) noexcept = default;
 
-        /// Lend size bytes to fill. The callback initializes the entire payload and its
-        /// borrow ends on return. If the record is too large or space is unavailable,
+        /// Lend size bytes to a nonthrowing callback that fills the entire payload and returns void.
+        /// Its borrow ends on return. If the record is too large or space is unavailable,
         /// return false without calling fill. A zero-length record is valid.
-        template <typename F>
-            requires std::is_nothrow_invocable_v<F, std::span<std::byte>>
+        template <FullBatchCallback<std::byte> F>
         [[nodiscard]] bool try_write(std::size_t size, F &&fill) noexcept
         {
             assert(state_);

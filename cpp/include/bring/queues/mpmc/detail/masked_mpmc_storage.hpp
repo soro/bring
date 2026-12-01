@@ -31,7 +31,7 @@ template <typename T, std::size_t Capacity, std::size_t Producers, std::size_t C
     using Ticket = std::uint64_t;
     using CompletionWord = std::uint64_t;
     using Mask = std::uint32_t;
-    static_assert(std::atomic<Ticket>::is_always_lock_free);
+    static_assert(std::atomic<Ticket>::is_always_lock_free, "Bring MPMC queues require always-lock-free 64-bit atomics");
 
     static constexpr std::size_t cache_line_size = 64;
     static constexpr Ticket max_ticket = std::numeric_limits<Ticket>::max();

@@ -8,10 +8,14 @@ cxx_library(
     visibility = ["PUBLIC"],
 )
 
-cxx_binary(
-    name = "header_smoke",
-    srcs = ["tests/test_header_smoke.cpp"],
-    compiler_flags = ["-std=c++23"],
-    deps = [":bring"],
-    visibility = ["PUBLIC"],
-)
+# Downstream projects can vendor this file and include/ on their own.
+[
+    cxx_binary(
+        name = "header_smoke",
+        srcs = [source],
+        compiler_flags = ["-std=c++23"],
+        deps = [":bring"],
+        visibility = ["PUBLIC"],
+    )
+    for source in glob(["tests/test_header_smoke.cpp"])
+]

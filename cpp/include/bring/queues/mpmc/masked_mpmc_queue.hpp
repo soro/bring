@@ -16,6 +16,7 @@ namespace bring
 {
 
 /// FIFO work queue with caller-scheduled ticket reset. Each item goes to one consumer.
+/// Requires always-lock-free 64-bit atomics for ticket cursors and completion masks.
 ///
 /// Consumers claim in FIFO order and may finish in a different order. A stalled
 /// owner can hold up the head or prevent reuse of its slot. Keep each endpoint

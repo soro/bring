@@ -199,10 +199,10 @@ class BasicSpscQueue
             return count;
         }
 
-        /// Lend contiguous slots to fill in place. Initialize every offered element.
+        /// Lend contiguous slots to a nonthrowing callback that initializes every element and returns void.
         /// Return the number published, or zero if no slots were offered.
-        template <typename F>
-            requires(std::is_trivially_default_constructible_v<T> && std::is_nothrow_invocable_v<F, std::span<T>>)
+        template <FullBatchCallback<T> F>
+            requires std::is_trivially_default_constructible_v<T>
         [[nodiscard]] std::size_t produce_batch(std::size_t requested, F &&fill) noexcept
         {
             return produce_up_to(requested,
@@ -213,8 +213,8 @@ class BasicSpscQueue
                                  });
         }
 
-        /// The callback borrows contiguous writable slots and returns the initialized
-        /// prefix length. Zero or an out-of-range count publishes nothing.
+        /// The nonthrowing callback fills a prefix and returns its length as an integral type other than bool.
+        /// Zero or an out-of-range count publishes nothing.
         template <CountedBatchFill<T> F>
             requires std::is_trivially_default_constructible_v<T>
         [[nodiscard]] std::size_t produce_up_to(std::size_t requested, F &&fill) noexcept
@@ -304,10 +304,9 @@ class BasicSpscQueue
             return try_consume([&value](const T &source) noexcept { value = source; });
         }
 
-        /// Borrow up to the requested number of contiguous items and return the number consumed.
-        /// An empty result skips the callback.
-        template <typename F>
-            requires std::is_nothrow_invocable_v<F, std::span<const T>>
+        /// Lend the entire offered span to a nonthrowing callback returning void, then consume it.
+        /// Return the number consumed. A zero count skips the callback.
+        template <FullBatchCallback<const T> F>
         [[nodiscard]] std::size_t consume_batch(std::size_t requested, F &&consume) noexcept
         {
             assert(owner_);

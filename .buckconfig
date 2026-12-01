@@ -26,4 +26,4 @@
   execution_platforms = prelude//platforms:default
 
 [project]
-  ignore = .git
+  ignore = .git, build, build-bench, target, cpp/build, oxcaml/_build

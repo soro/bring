@@ -1,6 +1,7 @@
 #pragma once
 
 #include "bring/detail/batch_fill.hpp"
+#include "bring/detail/two_tier_publication.hpp"
 #include "bring/queues/queue_options.hpp"
 
 #include <algorithm>
@@ -40,24 +41,20 @@ class BasicSpmcBroadcastQueue
     static constexpr std::size_t segment_size = Capacity / reclamation_segments;
     static constexpr std::size_t closed_bit = std::size_t{1} << (std::numeric_limits<std::size_t>::digits - 1);
 
-    struct alignas(cache_line_size) Cursor
-    {
-        std::atomic<Counter> value{0};
-    };
+    using Publication = TwoTierPublication<Counter, Capacity, publication_block, cache_line_size>;
     struct alignas(cache_line_size) Segment
     {
         // High bit closes new registration; low bits count existing pins.
         std::atomic<std::size_t> pins{closed_bit};
         Counter begin = 0; // Written while closed and empty, read only while pinned.
     };
-    static_assert(sizeof(Cursor) == cache_line_size && sizeof(Segment) == cache_line_size);
+    static_assert(sizeof(Segment) == cache_line_size);
 
     struct State
     {
         using PayloadArray = T[Capacity];
         static constexpr auto payload_alignment = std::align_val_t{std::max(cache_line_size, alignof(T))};
-        Cursor published_tail;
-        Cursor published_block_end;
+        Publication publication;
         std::array<Segment, reclamation_segments> segments;
         // Cold count bounds all registrations, including ones still in progress.
         // The immutable allocation pointer shares this cold line. Endpoints
@@ -80,29 +77,6 @@ class BasicSpmcBroadcastQueue
         State(const State &) = delete;
         State &operator=(const State &) = delete;
 
-        void publish(Counter begin, std::size_t count) noexcept
-        {
-            const auto end = static_cast<Counter>(begin + count);
-            published_tail.value.store(end, std::memory_order_release);
-            if ((end & (publication_block - 1)) < count)
-                published_block_end.value.store(static_cast<Counter>(end & ~(publication_block - 1)), std::memory_order_release);
-        }
-
-        bool refresh_publication(Counter pos, Counter &published) const noexcept
-        {
-            const auto boundary = published_block_end.value.load(std::memory_order_acquire);
-            if (has_published_items(boundary, pos))
-            {
-                published = boundary;
-                return true;
-            }
-            const auto tail = published_tail.value.load(std::memory_order_acquire);
-            if (!has_published_items(tail, pos))
-                return false;
-            published = tail;
-            return true;
-        }
-
         void transfer_pin(std::size_t from, std::size_t to) noexcept
         {
             // The old pin protects the new segment until this handoff completes.
@@ -110,16 +84,11 @@ class BasicSpmcBroadcastQueue
             segments[from].pins.fetch_sub(1, std::memory_order_release);
         }
     };
-    static_assert(sizeof(State) == (reclamation_segments + 3) * cache_line_size);
+    static_assert(sizeof(State) == sizeof(Publication) + (reclamation_segments + 1) * cache_line_size);
 
     static constexpr std::size_t forward_distance(Counter end, Counter begin) noexcept
     {
         return static_cast<Counter>(end - begin);
-    }
-    static constexpr bool has_published_items(Counter end, Counter begin) noexcept
-    {
-        const auto count = forward_distance(end, begin);
-        return count != 0 && count <= Capacity;
     }
     static constexpr std::size_t segment_index(Counter pos) noexcept
     {
@@ -135,7 +104,7 @@ class BasicSpmcBroadcastQueue
     /// Items per publication block.
     static constexpr std::size_t publication_block_size = publication_block;
     /// Bytes reserved for shared control metadata.
-    static constexpr std::size_t control_storage_bytes = (reclamation_segments + 3) * cache_line_size;
+    static constexpr std::size_t control_storage_bytes = sizeof(State);
     BasicSpmcBroadcastQueue() = delete;
 
     /// Move-only producer.
@@ -177,7 +146,7 @@ class BasicSpmcBroadcastQueue
         void commit(State &state, Counter begin, std::size_t count) noexcept
         {
             pos_ = static_cast<Counter>(begin + count);
-            state.publish(begin, count);
+            state.publication.publish(pos_, count);
         }
 
         std::size_t writable_batch(std::size_t requested) noexcept
@@ -234,10 +203,10 @@ class BasicSpmcBroadcastQueue
             return count;
         }
 
-        /// Lend contiguous slots to fill in place. Initialize every offered element.
+        /// Lend contiguous slots to a nonthrowing callback that initializes every element and returns void.
         /// Return the number published, or zero if no slots were offered.
-        template <typename F>
-            requires(std::is_trivially_default_constructible_v<T> && std::is_nothrow_invocable_v<F, std::span<T>>)
+        template <FullBatchCallback<T> F>
+            requires std::is_trivially_default_constructible_v<T>
         [[nodiscard]] std::size_t produce_batch(std::size_t requested, F &&fill) noexcept
         {
             return produce_up_to(requested,
@@ -248,8 +217,8 @@ class BasicSpmcBroadcastQueue
                                  });
         }
 
-        /// The callback borrows contiguous writable slots and returns the initialized
-        /// prefix length. Zero or an out-of-range count publishes nothing.
+        /// The nonthrowing callback fills a prefix and returns its length as an integral type other than bool.
+        /// Zero or an out-of-range count publishes nothing.
         template <CountedBatchFill<T> F>
             requires std::is_trivially_default_constructible_v<T>
         [[nodiscard]] std::size_t produce_up_to(std::size_t requested, F &&fill) noexcept
@@ -311,7 +280,7 @@ class BasicSpmcBroadcastQueue
         {
             if (pos_ != limit_) [[likely]]
                 return true;
-            if (pos_ == published_ && !owner_->refresh_publication(pos_, published_))
+            if (pos_ == published_ && !owner_->publication.try_acquire(pos_, published_))
                 return false;
             // Never pin an unwritten next segment: doing so could prevent the
             // producer from entering it. Keep the old pin while caught up.
@@ -374,10 +343,9 @@ class BasicSpmcBroadcastQueue
             return try_consume([&value](const T &source) noexcept { value = source; });
         }
 
-        /// Borrow up to the requested number of contiguous items and return the number consumed.
-        /// An empty result skips the callback.
-        template <typename F>
-            requires std::is_nothrow_invocable_v<F, std::span<const T>>
+        /// Lend the entire offered span to a nonthrowing callback returning void, then consume it.
+        /// Return the number consumed. A zero count skips the callback.
+        template <FullBatchCallback<const T> F>
         [[nodiscard]] std::size_t consume_batch(std::size_t requested, F &&consume) noexcept
         {
             assert(owner_);
@@ -419,7 +387,7 @@ class BasicSpmcBroadcastQueue
                     continue;
 
                 const auto begin = segment.begin;
-                const auto tail = state.published_tail.value.load(std::memory_order_acquire);
+                const auto tail = state.publication.acquire_tail();
                 assert(forward_distance(tail, begin) <= Capacity);
                 auto end = static_cast<Counter>(begin + segment_size);
                 if (tail != begin)

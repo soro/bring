@@ -1,0 +1,7 @@
+Bring is licensed under either the MIT License (LICENSE-MIT) or the
+Apache License, Version 2.0 (LICENSE-APACHE), at your option.
+
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+This grant covers the original Bring implementations, tests, documentation,
+and proofs. Third-party dependencies are available under their own licenses.

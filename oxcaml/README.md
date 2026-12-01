@@ -3,10 +3,35 @@
 Use `Bring.Spsc_queue` for a single writer and reader, and
 `Bring.Spmc_broadcast_queue` when each subscriber needs every publication
 after it joins. Both are bounded and use two-tier publication with
-`Stdlib.Atomic` operations. You can pass a boxed record by reference
-or [store an unboxed record directly in each slot](#inline-records).
+`Stdlib.Atomic` operations. You can pass a boxed record by reference or store
+an unboxed record directly in each slot. [Inline records](#inline-records) · [OxCaml API reference](#api-reference)
+
+## Install from source
+
+Use an opam switch with OxCaml 5.4.0-ox9. From the root of a Bring checkout,
+pin the package from its language directory. [OxCaml compiler package](https://github.com/oxcaml/opam-repository/blob/main/packages/oxcaml-compiler/oxcaml-compiler.5.4.0-ox9/opam)
+
+```sh
+opam pin add bring . --subpath oxcaml
+```
+
+For an unpacked OxCaml-only source archive, run `opam install .` in the
+directory containing `bring.opam`. Both routes install the `bring` library
+and the `bring-inline` generator.
+
+To run the first example in a new Dune project, create a `dune-project`
+file containing `(lang dune 3.17)` and put this executable stanza in `dune`.
+
+```dune
+(executable
+ (name example)
+ (libraries bring))
+```
 
 ## One writer and one reader
+
+Save this as `example.ml` beside the `dune` file. Run `dune exec ./example.exe`
+to publish and read back `42`.
 
 ```ocaml
 module Q = Bring.Spsc_queue
@@ -28,44 +53,75 @@ the item with the caller. An empty read returns `Null`. The successful result
 `This value` uses OxCaml's nullable representation, so returning a value
 requires no option wrapper allocation.
 
-The writer publishes every successful write on an exact cursor and also
-publishes the end of each completed block on a second cache line. A reader
-checks the completed-block cursor first when it refills its cached position,
-then reads locally up to the acquired position. It returns capacity to the
-writer in segments.
+The writer publishes every successful write on an exact cursor and the end of
+each completed block on a second cache line. When the reader needs more items,
+it checks the completed-block cursor first. If that cursor has not advanced
+past the reader, it checks the exact cursor. That is how the example can read
+`42` after a single write, even though the first block is still incomplete.
+The reader caches the position it observed and returns capacity to the writer
+in segments.
 `Q.release reader` makes a completed segment available immediately when the
 consumer stops exactly at its boundary. The next read attempt does this
-automatically. Configure the queue with `~reclamation_segments` and
-`~publication_block`.
-[SPSC design](https://github.com/soro/bring/blob/main/docs/queues/spsc/README.md)
+automatically. Calling `release` leaves the reader claim in place.
+[Two-tier publication algorithm](https://github.com/soro/bring/blob/main/docs/queues/spsc/README.md#two-tier-publication)
 
 ## Broadcast
 
 ```ocaml
 module B = Bring.Spmc_broadcast_queue
 
-let queue = B.create ~capacity:4096 ~initial:0 ()
-let writer = Option.get (B.claim_writer queue)
-
-let () =
-  let joined = B.try_with_reader queue (fun reader ->
-    if not (B.try_write writer 17) then failwith "queue full";
-    match B.try_read reader with
-    | This value -> assert (value = 17)
-    | Null -> failwith "expected the published value")
-  in
-  assert joined
+let rec next (reader @ local) =
+  match B.try_read reader with
+  | This value -> value
+  | Null -> Domain.cpu_relax (); next reader
 ```
 
-A subscriber starts at the current publication position. The callback keeps its
-subscription active and releases its segment pin on return or exception. A
-registration racing with another subscriber or the writer can return `false`.
-The caller chooses when to retry. The callback is `unyielding`, so a
-mode-checked effect cannot suspend it into an outer handler and abandon its
-pin. Keep the subscription around the whole read loop. A slow subscriber can
-hold up the writer when the writer reaches the segment it must reuse. Registration and
-segment handoff do the shared accounting, and the reader keeps its steady-state
-cursors locally. [Broadcast design](https://github.com/soro/bring/blob/main/docs/queues/spmc/README.md)
+Keep the read loop inside one `try_with_reader` callback. Each successful
+registration starts at the tail observed while joining. Registering again
+after each empty poll can skip records published between subscriptions.
+
+```ocaml
+let receive queue count =
+  let consume (reader @ local) =
+    for _ = 1 to count do
+      Printf.printf "%d\n" (next reader)
+    done
+  in
+  while not (B.try_with_reader queue consume) do Domain.cpu_relax () done
+```
+
+`try_with_reader` returns `false` when registration fails and the callback
+did not run. It returns `true` when the callback returns, even if it consumed
+zero items. Returning or raising ends the subscription. The callback is
+`unyielding`, so a mode-checked effect cannot suspend it into an outer handler
+and abandon its segment pin. A slow subscriber can hold up the writer when
+the writer reaches the segment it must reuse.
+
+The runnable example starts the publisher in another domain, waits for the
+subscription to become active, and delivers 256 consecutive values through
+16 slots. It stops after the agreed record count and propagates a publisher
+exception to the subscriber while it is waiting. Both queues return `Null`
+when they see no item on this attempt, including while the writer is still
+running. Run `dune exec --profile release ./examples/broadcast.exe` from the
+package directory. [Complete example](examples/broadcast.ml) · [Subscription and segment reuse algorithm](https://github.com/soro/bring/blob/main/docs/queues/spmc/README.md#admission-and-reclamation-invariants)
+
+## Choosing the sizes
+
+Both queues use the following geometry for ordinary values and inline
+records. All three sizes must be powers of two. `create` raises
+`Invalid_argument` for a size outside these bounds.
+
+| Argument | Valid range (inclusive) | SPSC default | Broadcast default |
+| --- | --- | --- | --- |
+| `capacity` | 2 through `Sys.max_array_length` slots | Required | Required |
+| `reclamation_segments` | 2 through `capacity` segments | `min 4 capacity` | `min 4 capacity` |
+| `publication_block` | 1 through `segment_size` slots | `min 64 segment_size` | `min 8 segment_size` |
+
+`segment_size = capacity / reclamation_segments`. Smaller segments let
+the writer reuse slots sooner. Smaller publication blocks update the
+completed-block cursor more often. With `publication_block = 1`, the OxCaml
+writer updates both cursors on every write. Each successful write publishes
+its item immediately at every block size.
 
 ## Inline records
 
@@ -92,6 +148,8 @@ The build generates `Message_queues.Spsc` and `Message_queues.Spmc`. The
 generator preserves the representation of the type you pass. The compiler
 uses that layout for slot loads, stores and GC barriers. Both modules share
 their publication and reclamation code with the ordinary-value queues.
+Application code uses the generated module. The `For_generated` modules in
+the library interfaces implement the storage protocol for the generator.
 
 | Record declaration in `Payloads` | Type passed to `bring-inline` | What a slot holds |
 | --- | --- | --- |
@@ -165,22 +223,7 @@ exceptions to interrupt an operation mid-publication or mid-handoff cannot
 rely on continuing to use that queue. Ordinary exceptions raised by the
 subscriber's callback run the subscription cleanup.
 
-## Install from source
-
-Use an opam switch with OxCaml 5.4.0-ox9. Opam selects a Dune version
-compatible with that switch. [OxCaml compiler package](https://github.com/oxcaml/opam-repository/blob/main/packages/oxcaml-compiler/oxcaml-compiler.5.4.0-ox9/opam)
-
-From the root of a Bring checkout, tell opam which directory contains the
-package.
-
-```sh
-opam pin add bring . --subpath oxcaml
-```
-
-From an unpacked OxCaml-only source archive, run `opam install .` in the
-directory containing `bring.opam`. Both paths install the `bring` library
-and the `bring-inline` generator. Downstream Dune targets link
-`(libraries bring)`. [Inline record example](#inline-records)
+## Build and test
 
 With an independently installed OxCaml toolchain, you can also install
 directly from the package directory. The source release was tested with
@@ -190,8 +233,6 @@ Dune 3.24.2.
 dune build --profile release @install
 dune install --profile release bring
 ```
-
-## Build and test
 
 Run the checks from the OxCaml package directory (`oxcaml/` in the full
 repository).
@@ -204,11 +245,60 @@ dune runtest --profile release
 
 `test-installed` installs into a temporary prefix and runs a separate
 client against that installation in native code and bytecode. The native
-allocation checks run as part of `dune runtest`.
+allocation checks and the two-domain broadcast example run as part of
+`dune runtest`. The test runner gives the example 45 seconds to complete.
 
-In the benchmark repository, `oxcaml/` contains the scalar workloads and
-`cpp/queues/atomic_order/` runs the C++ memory-order controls.
-[bring-bench repository](https://github.com/soro/bring-benchmarks)
+The Bring benchmark suite and its published measurements live in a separate
+repository. [Benchmark repository](https://github.com/soro/bring-benchmarks)
+
+### API reference
+
+Run `dune build @doc` from `oxcaml/` and open
+`_build/default/_doc/_html/bring/Bring/index.html`. The reference includes
+OxCaml modes such as `local`, `once`, and `unyielding` in the signatures.
+
+The optional `opam install --with-doc` build needs a registered `odoc`
+package compatible with OxCaml 5.4.0-ox9. For a standalone source archive,
+enable the pinned OxCaml documentation overlay in the active switch, then
+install from the directory containing `bring.opam`. This revision of the
+proposed overlay supplies `odoc.3.2.2+ox` and its compiler compatibility
+constraint.
+[OxCaml documentation overlay](https://github.com/oxcaml/opam-repository/pull/67)
+
+```sh
+opam repository add --this-switch ox9-docs \
+  'git+https://github.com/avsm/oxcaml-opam-repository.git#8b878017a8c9132e07469d622ad5a5f0b9a52ef4'
+opam install . --with-doc
+```
+
+Ordinary installation needs only the compiler and Dune. To browse the
+HTML after installing with documentation, run `opam exec -- dune build @doc`
+in the source directory and open the index above. For a direct Dune build,
+a compatible `odoc` executable on `PATH` also works.
+The following commands build the tested upstream revision in a tools
+directory with the OxCaml switch active. [Upstream OxCaml 5.4.0-ox9 support](https://github.com/ocaml/odoc/commit/851fc1c85c676c24d782fa7d6b06d8c9e9b40320)
+
+```sh
+opam install astring camlp-streams 'cmdliner>=1.3.0' cppo 'crunch>=3.3.0' 'dune>=3.21' fmt fpath tyxml
+git clone https://github.com/ocaml/odoc.git
+git -C odoc checkout --detach 851fc1c85c676c24d782fa7d6b06d8c9e9b40320
+(cd odoc && dune subst && dune build -p odoc,odoc-parser @install)
+export PATH="$PWD/odoc/_build/install/default/bin:$PATH"
+```
+
+To render the two queue interfaces with the compiler's bundled `ocamldoc`,
+run these commands from `oxcaml/`.
+
+```sh
+dune build
+mkdir -p _build/interface-docs
+ocamldoc -extension-universe beta -html -d _build/interface-docs \
+  -I _build/default/lib/.bring.objs/byte lib/spsc_queue.mli lib/spmc_broadcast_queue.mli
+```
+
+Open `_build/interface-docs/index.html`. For an inline-record adapter, the
+generated `.ml` file contains its public signature and the contract for each
+operation.
 
 ## License
 

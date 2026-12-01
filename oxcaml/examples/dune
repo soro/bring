@@ -1,0 +1,9 @@
+(test
+ (name broadcast)
+ (flags (:standard -extension-universe beta -alert -do_not_spawn_domains))
+ (libraries bring)
+ (action (run %{exe:../test/with_deadline.exe} %{exe:broadcast.exe})))
+
+(install
+ (section doc)
+ (files (broadcast.ml as examples/broadcast.ml)))

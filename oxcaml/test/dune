@@ -1,5 +1,10 @@
 (dirs :standard \ installed_client)
 
+(executable
+ (name with_deadline)
+ (modules with_deadline)
+ (libraries unix))
+
 (library
  (name test_domain)
  (modules test_domain)

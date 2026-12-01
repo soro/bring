@@ -11,12 +11,16 @@ type ('a : value mod portable contended) reader
 val create :
   ?reclamation_segments:int -> ?publication_block:int -> capacity:int -> initial:'a ->
   unit -> 'a t
-(** [capacity] and [reclamation_segments] are powers of two, with
-    [2 <= reclamation_segments <= capacity]. [publication_block] is a power
-    of two between one and the segment size. Defaults are [min 4 capacity]
-    segments and [min 8 segment_size] slots per publication block.
-    [initial] fills the backing array for the GC. It is never published by
-    construction. *)
+(** Create an empty queue with [capacity] slots, each initialized to
+    [initial]. A slot retains its last payload until it is reused.
+
+    All three sizes must be powers of two. [capacity] lies between two and
+    [Sys.max_array_length]. [reclamation_segments] lies between two and
+    [capacity] and defaults to [min 4 capacity]. A segment contains
+    [capacity / reclamation_segments] slots. [publication_block] lies between
+    one and that segment size and defaults to [min 8 segment_size].
+
+    Raises [Invalid_argument] if any size violates these bounds. *)
 
 val claim_writer : 'a t -> 'a writer option
 (** Claim the sole writer in its owning domain. Every subsequent claim returns
@@ -30,13 +34,17 @@ val try_with_reader :
   'a t -> ('a reader @ local unyielding -> unit) @ local once unyielding -> bool
 (** Join at the committed tail observed during registration. A race with other
     registrations or a segment transition can return [false] without running
-    the callback. On success the reader is scoped to the callback. Returning
-    or raising releases its segment pin. The callback may handle effects
-    internally but cannot suspend the pin into an enclosing effect handler. *)
+    the callback. Keep the entire read loop inside the callback. Returning
+    or raising ends the subscription and releases its segment pin. The
+    function returns [true] if the callback returns normally, even when it
+    reads zero items. Exceptions from the callback propagate. The callback
+    may handle effects internally but cannot suspend the pin into an
+    enclosing effect handler. *)
 
 val try_read : 'a reader @ local -> 'a or_null
 (** Return [This value] for the next item and advance this reader. [Null]
-    means the reader is caught up. A successful read needs no wrapper
+    means the reader saw no new publication on this attempt. The caller
+    supplies any end-of-stream signal. A successful read needs no wrapper
     allocation. *)
 
 (** Protocol used by generated payload modules. The storage implementation
@@ -47,11 +55,18 @@ module For_generated : sig @@ portable
   type ('s : value mod portable contended) reader
 
   (** Allocate a fresh backing store with [capacity] initialized slots. The
-      generated module keeps the store and all accessors private. *)
+      generated module keeps the store and all accessors private. Geometry
+      and defaults match those of the ordinary broadcast queue. *)
   val create :
     ?reclamation_segments:int -> ?publication_block:int -> capacity:int ->
     make_slots:(int -> 's) -> unit -> 's t
+
+  (** Claim the sole writer in its owning domain. Further claims return [None]. *)
   val claim_writer : 's t -> 's writer option
+
+  (** Join at the observed committed tail. Keep the reader inside the callback,
+      whose return or exception ends the subscription. A registration failure
+      returns [false] and skips the callback. *)
   val try_with_reader :
     's t -> ('s reader @ local unyielding -> unit) @ local once unyielding -> bool
 
@@ -64,5 +79,8 @@ module For_generated : sig @@ portable
       immediately, before invoking user code or operating on the same reader.
       The protected slot may be reused after a later segment handoff. *)
   val take_index : 's reader @ local -> int
+
+  (** Backing store for the index returned by {!take_index}. Keep it private
+      to the adapter. *)
   val reader_slots : 's reader @ local -> 's
 end

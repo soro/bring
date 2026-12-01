@@ -49,7 +49,7 @@ let emit_module name protocol operations =
   end
 |} name protocol operations
 
-let emit_signature name operations =
+let emit_signature name protocol operations =
   Printf.printf {|
   module %s : sig @@ portable
     type t : value mod portable contended
@@ -59,12 +59,27 @@ let emit_signature name operations =
     val create :
       ?reclamation_segments:int -> ?publication_block:int ->
       capacity:int -> initial:payload -> unit -> t
+    (** Create an empty queue. Each slot initially holds [initial] and retains
+        its last payload until reused. Capacity, segment count and publication
+        block size have the same bounds and defaults as {!Bring.%s.create}.
+        Raises [Invalid_argument] if a size violates those bounds. *)
+
     val claim_writer : t -> writer option
+    (** Claim the writer in its owning domain. Subsequent claims return [None],
+        even after the writer is discarded. *)
 %s
     val try_write : writer @ local -> payload -> bool
+    (** Publish one payload. If the writer has no reusable slot, return [false]
+        and leave the payload unpublished. *)
+
     val try_consume : reader @ local -> (payload -> unit) @ local once -> bool
+    (** If the reader sees no new publication, return [false] and skip the
+        callback. Otherwise, advance the reader, copy the payload, and call the
+        callback once. The callback can read again on the same endpoint.
+        A normal return gives [true]. If the callback raises, the exception
+        propagates and the item has already been consumed by this reader. *)
   end
-|} name operations
+|} name protocol operations
 
 let generate path =
   Printf.printf {|
@@ -85,11 +100,24 @@ include (struct
   emit_module "Spmc" "Spmc_broadcast_queue"
     "    let try_with_reader = Queue.try_with_reader";
   print_endline "end : sig @@ portable";
-  emit_signature "Spsc"
-    "    val claim_reader : t -> reader option\n    val release : reader @ local -> unit";
-  emit_signature "Spmc" {|
+  emit_signature "Spsc" "Spsc_queue" {|
+    val claim_reader : t -> reader option
+    (** Claim the reader in its owning domain. Subsequent claims return [None],
+        even after the reader is discarded. *)
+
+    val release : reader @ local -> unit
+    (** Return a just-completed segment to the writer. The next read attempt
+        also does this. The caller keeps its reader claim. *)
+|};
+  emit_signature "Spmc" "Spmc_broadcast_queue" {|
     val try_with_reader :
-      t -> (reader @ local unyielding -> unit) @ local once unyielding -> bool|};
+      t -> (reader @ local unyielding -> unit) @ local once unyielding -> bool
+    (** Start at the committed tail observed during registration. If registration
+        fails, return [false] and skip the callback. Keep the entire read loop
+        inside the callback. Returning ends the subscription and gives [true],
+        even if the reader consumed zero items. Raising ends the subscription
+        and propagates the exception. The local reader cannot escape. *)
+|};
   print_endline "end)"
 
 let () =

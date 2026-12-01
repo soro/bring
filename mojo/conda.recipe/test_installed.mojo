@@ -11,10 +11,15 @@ from bring.buffers import (
 )
 from bring.queues import (
     BankedSpscQueue,
+    ManualResetMpmcQueue,
     MaskedMpmcQueue,
+    MpmcQueue,
     MpmcStatus,
     RotatingMaskedMpmcQueue,
     SpmcBroadcastQueue,
+    SpscQueue,
+    SpscReader,
+    SpscWriter,
     TwoTierSpscQueue,
 )
 
@@ -24,7 +29,11 @@ def test_queues() raises:
     assert_true(banked.writer.try_push(11))
     assert_equal(banked.reader.try_pop().value(), 11)
 
-    var two_tier = TwoTierSpscQueue[Int, capacity=64].create()
+    comptime Spsc = SpscQueue[Int, capacity=64, segments=2, block=4]
+    comptime assert Spsc == TwoTierSpscQueue[Int, capacity=64, segments=2, block=4]
+    comptime assert Spsc.Writer == SpscWriter[Int, capacity=64, block=4]
+    comptime assert Spsc.Reader == SpscReader[Int, capacity=64, segments=2, block=4]
+    var two_tier = Spsc.create()
     assert_true(two_tier.writer.try_push(12))
     assert_equal(two_tier.reader.try_pop().value(), 12)
 
@@ -34,11 +43,18 @@ def test_queues() raises:
     assert_true(broadcast.writer.try_push(13))
     assert_equal(reader.try_pop().value(), 13)
 
-    var masked = MaskedMpmcQueue[Int, capacity=64, writers=2, readers=2].create()
+    comptime Manual = ManualResetMpmcQueue[Int, capacity=64, writers=2, readers=2]
+    comptime assert Manual == MaskedMpmcQueue[Int, capacity=64, writers=2, readers=2]
+    var masked = Manual.create()
     assert_true(masked.writers[0].try_push(14) == MpmcStatus.SUCCESS)
     assert_equal(masked.readers[1].try_pop().value(), 14)
+    assert_true(masked.try_reset_quiescent())
 
-    var rotating = RotatingMaskedMpmcQueue[Int, capacity=64, writers=2, readers=2].create()
+    comptime Mpmc = MpmcQueue[Int, capacity=64, writers=2, readers=2, block=8, epoch_laps=2]
+    comptime assert Mpmc == RotatingMaskedMpmcQueue[
+        Int, capacity=64, writers=2, readers=2, block=8, epoch_laps=2
+    ]
+    var rotating = Mpmc.create()
     assert_true(rotating.writers[0].try_push(15) == MpmcStatus.SUCCESS)
     assert_equal(rotating.readers[1].try_pop().value(), 15)
 

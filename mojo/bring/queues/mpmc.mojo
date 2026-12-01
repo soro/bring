@@ -429,7 +429,7 @@ struct _MaskedQueue[
         return True
 
 
-comptime MaskedMpmcQueue[
+comptime ManualResetMpmcQueue[
     T: Copyable & Deinitable,
     capacity: Int,
     writers: Int,
@@ -451,7 +451,7 @@ Parameters:
 """
 
 
-comptime RotatingMaskedMpmcQueue[
+comptime MpmcQueue[
     T: Copyable & Deinitable,
     capacity: Int,
     writers: Int,
@@ -474,3 +474,11 @@ Parameters:
     epoch_laps: Complete queue laps per ticket interval. Zero selects the
         largest representable interval.
 """
+
+
+comptime MaskedMpmcQueue = ManualResetMpmcQueue
+"""Compatibility name for `ManualResetMpmcQueue`."""
+
+
+comptime RotatingMaskedMpmcQueue = MpmcQueue
+"""Explicit name for the rotating masked implementation of `MpmcQueue`."""

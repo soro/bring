@@ -6,14 +6,15 @@ package:
   version: "0.1.0"
 
 source:
-  path: ../..
+  path: ..
 
 build:
   number: 0
   noarch: generic
   script:
-    - mkdir -p "$PREFIX/lib/mojo"
-    - mojo precompile mojo/bring -o "$PREFIX/lib/mojo/bring.mojoc"
+    - mkdir -p "$PREFIX/lib/mojo" "$PREFIX/share/doc/bring"
+    - mojo precompile bring -o "$PREFIX/lib/mojo/bring.mojoc"
+    - mojo doc --diagnose-missing-doc-strings --Werror -I . bring -o "$PREFIX/share/doc/bring/bring.json"
 
 requirements:
   build:
@@ -22,6 +23,10 @@ requirements:
     - mojo-compiler ==${{ mojo_version }}
 
 tests:
+  - package_contents:
+      files:
+        - lib/mojo/bring.mojoc
+        - share/doc/bring/bring.json
   - script:
       - mojo run test_installed.mojo
     files:

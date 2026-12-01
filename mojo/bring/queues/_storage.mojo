@@ -76,9 +76,13 @@ struct _Storage[T: Copyable & Deinitable](Movable):
 
 
 struct _Publication[capacity: Int, block: Int, two_tier: Bool]:
-    # The two-tier layout dedicates separate lines to the exact end and the
-    # last completed block. The banked layout rotates the exact end by block.
-    comptime lines = 2 if Self.two_tier else min(8, Self.capacity // Self.block)
+    # For one-slot blocks the exact end is always a completed-block boundary.
+    comptime has_coarse = Self.two_tier and Self.block > 1
+    comptime lines = (
+        1 + Int(Self.has_coarse)
+        if Self.two_tier
+        else min(8, Self.capacity // Self.block)
+    )
 
     @staticmethod
     def publish[
@@ -86,11 +90,11 @@ struct _Publication[capacity: Int, block: Int, two_tier: Bool]:
     ](state: _Storage[T], start: UInt64, end: UInt64, count: Int):
         comptime if Self.two_tier:
             state.store(0, end)
-            var mask = UInt64(Self.block - 1)
-            # True exactly when this nonempty prefix crossed a block boundary,
-            # including a boundary at the wrapped counter origin.
-            if (end & mask) < UInt64(count):
-                state.store(1, end & ~mask)
+            comptime if Self.has_coarse:
+                var mask = UInt64(Self.block - 1)
+                # True even when this prefix crosses the wrapped counter origin.
+                if (end & mask) < UInt64(count):
+                    state.store(1, end & ~mask)
         else:
             # A reader can acquire any touched bank to see the whole filled prefix.
             var first = start // UInt64(Self.block)
@@ -107,11 +111,11 @@ struct _Publication[capacity: Int, block: Int, two_tier: Bool]:
         T: Copyable & Deinitable
     ](state: _Storage[T], pos: UInt64) -> UInt64:
         comptime if Self.two_tier:
-            var boundary = state.load(1)
-            # Wrapping distance in [1, capacity] means ahead. A stale or
-            # equal boundary calls for a fresh sample of the exact cursor.
-            if boundary - pos - 1 < UInt64(Self.capacity):
-                return boundary
+            comptime if Self.has_coarse:
+                var boundary = state.load(1)
+                # A forward distance in [1, capacity] covers the next slot.
+                if boundary - pos - 1 < UInt64(Self.capacity):
+                    return boundary
             return state.load(0)
         else:
             var bank = (pos // UInt64(Self.block)) & UInt64(Self.lines - 1)

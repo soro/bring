@@ -142,6 +142,9 @@ struct _Run[Ops: _Broadcast](Movable):
     var subscriptions: Self.Ops.Subscriptions
     var phase: UInt64
     var fast_moved: UInt64
+    # Both writer markers are exclusive positions, like the queue's tail.
+    var started: UInt64
+    var completed: UInt64
 
 
 def _no_wait():
@@ -170,8 +173,10 @@ def _write[Ops: _Broadcast](p: Pointer[_Run[Ops], MutUntrackedOrigin]):
             _wait(phase, _LATE_READER_JOINED)
         elif sequence == 128:
             _wait(phase, _REJOINED)
+        _signal(Pointer(to=p[].started), UInt64(sequence + 1))
         while not Ops.publish(p[].writer, sequence):
             pass
+        _signal(Pointer(to=p[].completed), UInt64(sequence + 1))
     _signal(phase, _FINISHED)
 
 
@@ -205,9 +210,16 @@ def _join_late[Ops: _Broadcast](p: Pointer[_Run[Ops], MutUntrackedOrigin]):
     var minimum = _LATE_START + 2
     var first_join = True
     while Atomic[UInt64].load[ordering=.ACQUIRE](phase) < _FINISHED:
+        var earliest = Int(
+            Atomic[UInt64].load[ordering=.ACQUIRE](Pointer(to=p[].completed))
+        )
         var transient = Ops.subscribe(p[].subscriptions)
         if not transient:
             continue
+        # An in-flight publish may have advanced the tail before it returns.
+        var latest = Int(
+            Atomic[UInt64].load[ordering=.ACQUIRE](Pointer(to=p[].started))
+        )
         if first_join:
             _signal(phase, _REJOINED)
             first_join = False
@@ -222,6 +234,8 @@ def _join_late[Ops: _Broadcast](p: Pointer[_Run[Ops], MutUntrackedOrigin]):
                 abort("registration returned stale or uncommitted data")
             if delivered:
                 _require(observed, minimum)
+            elif observed < earliest or observed > latest:
+                abort("first record outside the tail range observed at registration")
             minimum = observed + 1
             delivered += 1
 
@@ -256,7 +270,7 @@ def _run[
     if not fast or not slow:
         abort("registration on a stationary ring failed")
     var context = _Run[Ops](
-        writer^, fast.take(), slow.take(), subscriptions^, 0, 0
+        writer^, fast.take(), slow.take(), subscriptions^, 0, 0, 0, 0
     )
     external_call["bring_test_run_group", NoneType](
         UInt(4), _worker[Ops], Pointer(to=context)

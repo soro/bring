@@ -23,7 +23,7 @@ from ._storage import (
 
 @align(64)
 struct SpscWriter[
-    T: Copyable & Deinitable, capacity: Int, block: Int, two_tier: Bool = False
+    T: Copyable & Deinitable, capacity: Int, block: Int, two_tier: Bool = True
 ](Movable):
     """The unique writer returned by a typed SPSC queue's `create()`.
 
@@ -181,7 +181,7 @@ struct SpscReader[
     capacity: Int,
     segments: Int,
     block: Int,
-    two_tier: Bool = False,
+    two_tier: Bool = True,
 ](Movable):
     """The unique reader returned by a typed SPSC queue's `create()`.
 
@@ -418,7 +418,7 @@ Parameters:
 """
 
 
-comptime TwoTierSpscQueue[
+comptime SpscQueue[
     T: Copyable & Deinitable,
     capacity: Int,
     segments: Int = min(capacity, 4),
@@ -433,4 +433,9 @@ Parameters:
     capacity: Power-of-two slot count, at least two.
     segments: Power-of-two reclamation segment count, from two through capacity.
     block: Power-of-two slots per coarse publication, at most one segment.
+        A block of one uses only the exact publication position.
 """
+
+
+comptime TwoTierSpscQueue = SpscQueue
+"""Explicit name for the two-tier publication policy used by `SpscQueue`."""

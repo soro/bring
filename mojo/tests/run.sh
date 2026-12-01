@@ -5,6 +5,8 @@ cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
+"${MOJO:-mojo}" run -I . conda.recipe/test_installed.mojo
+
 for test in test_spsc_queue test_spsc_buffer test_spmc_broadcast_queue test_spmc_buffers test_mpmc; do
     "${MOJO:-mojo}" run -I . "tests/$test.mojo"
 done

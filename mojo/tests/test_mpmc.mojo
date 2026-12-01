@@ -2,7 +2,7 @@
 
 from std.atomic import Atomic
 from std.testing import assert_equal, assert_false, assert_true
-from bring.queues.mpmc import MaskedMpmcQueue, MpmcStatus, RotatingMaskedMpmcQueue
+from bring.queues import ManualResetMpmcQueue, MaskedMpmcQueue, MpmcQueue, MpmcStatus
 
 
 struct _Payload(Copyable):
@@ -60,7 +60,7 @@ def test_unpublished_claim() raises:
 
 
 def test_final_ticket_and_reset() raises:
-    comptime Queue = MaskedMpmcQueue[Int, 4, 2, 2, 2]
+    comptime Queue = ManualResetMpmcQueue[Int, capacity=4, writers=2, readers=2, block=2]
     var queue = Queue.create()
     assert_equal(Queue.TICKET_LIMIT, UInt64.MAX - 3)
     # Seed the empty ring at the start of its actual last lap. No shortened
@@ -113,7 +113,7 @@ def test_mixed_bundles() raises:
 
 
 def test_rotation_waits_for_callbacks() raises:
-    comptime Queue = RotatingMaskedMpmcQueue[Int, 4, 2, 2, 2, 1]
+    comptime Queue = MpmcQueue[Int, capacity=4, writers=2, readers=2, block=2, epoch_laps=1]
     var queue = Queue.create()
     var writer = queue.writers.pop()
     var early = queue.readers.pop()

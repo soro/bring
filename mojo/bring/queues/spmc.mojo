@@ -15,14 +15,10 @@ from bring.queues._storage import (
 )
 
 
+@fieldwise_init
 struct _State[T: Copyable & Deinitable](Movable):
     var data: _Storage[Self.T]
     var pins: SegmentPins
-
-    def __init__(out self, capacity: Int, segments: Int, start: UInt64):
-        # Line 0 is the exact tail. Line 1 publishes completed blocks.
-        self.data = _Storage[Self.T](capacity, 2, start)
-        self.pins = SegmentPins(segments, start)
 
 
 struct _Geometry[capacity: Int, segments: Int]:
@@ -288,7 +284,7 @@ struct SpmcBroadcastQueue[
         segments: Number of reclamation segments, a power of two from two
             through the capacity.
         block: Slots per coarse publication step, a positive power of two
-            that fits in one segment.
+            that fits in one segment. A block of one uses only the exact tail.
     """
 
     comptime Writer = _Writer[Self.T, Self.capacity, Self.segments, Self.block]
@@ -341,8 +337,12 @@ struct SpmcBroadcastQueue[
             (start & UInt64(Self.capacity - 1)) == 0,
             "unaligned initial queue position",
         )
+        comptime publication = _Publication[Self.capacity, Self.block, True]
         var state = ArcPointer(
-            _State[Self.T](Self.capacity, Self.segments, start)
+            _State[Self.T](
+                _Storage[Self.T](Self.capacity, publication.lines, start),
+                SegmentPins(Self.segments, start),
+            )
         )
         return BroadcastEndpoints(
             Self.Writer(state.copy(), start), Self.Subscriptions(state^)

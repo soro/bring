@@ -92,8 +92,8 @@ def test_open_before_publication() raises:
     assert_true(q.writer.try_push(6))
 
 
-def test_unsigned_wrap_and_partial_batches() raises:
-    comptime Queue = SpmcBroadcastQueue[UInt64, 8, 2, 2]
+def test_unsigned_wrap_and_partial_batches[block: Int]() raises:
+    comptime Queue = SpmcBroadcastQueue[UInt64, 8, 2, block]
     var q = Queue._create_at(UInt64.MAX - 7)
     var opt = q.subscriptions.try_subscribe()
     var reader = opt.take()
@@ -179,5 +179,6 @@ def main() raises:
     test_late_join_and_drop()
     test_discard_occupied_optional()
     test_open_before_publication()
-    test_unsigned_wrap_and_partial_batches()
+    test_unsigned_wrap_and_partial_batches[1]()
+    test_unsigned_wrap_and_partial_batches[2]()
     test_emplace_delivers_to_both_readers()

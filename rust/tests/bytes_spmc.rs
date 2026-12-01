@@ -1,8 +1,11 @@
+mod support;
+
 use bring::buffers::spmc::{InlineHeaderSpmcByteRing, SizeWeightedSpmcByteRing};
 use bring::{ReaderOf, WriterOf};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
+use support::Worker;
 
 macro_rules! broadcast_tests {
     ($module:ident, $ring:ident) => {
@@ -69,7 +72,7 @@ macro_rules! broadcast_tests {
                         writer.try_write_with(60, |bytes| {
                             bytes.fill(0xfc);
                             panic!("abandon");
-                        });
+                        })
                     }))
                     .is_err()
                 );
@@ -115,36 +118,35 @@ macro_rules! broadcast_tests {
                 let committed = std::sync::atomic::AtomicU32::new(0);
                 let stop = AtomicBool::new(false);
                 thread::scope(|scope| {
-                    scope.spawn(|| {
+                    let subscriber = Worker::new("late subscriber", &stop);
+                    let producer = scope.spawn(|| {
+                        let worker = Worker::new("writer", &stop);
                         let mut seq = 0u32;
-                        while !stop.load(Ordering::Acquire) {
+                        while !stop.load(Ordering::Relaxed) {
                             if writer.try_write(&seq.to_ne_bytes()) {
                                 seq += 1;
                                 committed.store(seq, Ordering::Release);
+                                thread::yield_now();
+                            } else if !worker.retry(seq) {
+                                return;
                             }
-                            thread::yield_now();
                         }
                     });
-                    // Always stop the writer if a check unwinds.
-                    struct Stop<'a>(&'a AtomicBool);
-                    impl Drop for Stop<'_> {
-                        fn drop(&mut self) {
-                            self.0.store(true, Ordering::Release);
-                        }
-                    }
-                    let _stop = Stop(&stop);
                     let rounds = if cfg!(miri) { 4 } else { 200 };
-                    for _ in 0..rounds {
-                        let earliest = committed.load(Ordering::Acquire);
-                        let mut reader = loop {
+                    'registrations: for round in 0..rounds {
+                        let (mut reader, earliest) = loop {
+                            let lower = committed.load(Ordering::Acquire);
                             if let Some(reader) = subs.try_subscribe() {
-                                break reader;
+                                break (reader, lower);
                             }
-                            thread::yield_now();
+                            if !subscriber.retry(format_args!("registration {round}")) {
+                                break 'registrations;
+                            }
                         };
+                        // One publication can precede its update to committed.
                         let latest = committed.load(Ordering::Acquire) + 1;
                         let mut expected = None;
-                        for _ in 0..4 {
+                        for offset in 0..4 {
                             while !reader.try_consume(|bytes| {
                                 let seq = u32::from_ne_bytes(bytes.try_into().unwrap());
                                 if let Some(expected) = expected {
@@ -154,40 +156,47 @@ macro_rules! broadcast_tests {
                                 }
                                 expected = Some(seq + 1);
                             }) {
-                                thread::yield_now();
+                                if !subscriber
+                                    .retry(format_args!("registration {round}, offset {offset}"))
+                                {
+                                    break 'registrations;
+                                }
                             }
                         }
                     }
+                    stop.store(true, Ordering::Relaxed);
+                    support::join(producer);
                 });
             }
 
             #[test]
             fn mixed_sizes_broadcast_in_order_through_writer_shutdown() {
                 let (mut writer, subs) = $ring::<4096, 4>::create();
-                let readers = [subs.try_subscribe().unwrap(), subs.try_subscribe().unwrap()];
+                let readers = ["first reader", "second reader"]
+                    .map(|name| (name, subs.try_subscribe().unwrap()));
                 let count: u32 = if cfg!(miri) { 48 } else { 4000 };
                 let lengths = [4, 124, 123, 128, 75, 509, 44];
-                let start = AtomicBool::new(false);
+                let cancelled = AtomicBool::new(false);
                 thread::scope(|scope| {
-                    for mut reader in readers {
-                        let start = &start;
+                    let cancelled = &cancelled;
+                    let writer_worker = Worker::new("writer", cancelled);
+                    let readers = readers.map(|(name, mut reader)| {
                         scope.spawn(move || {
-                            while !start.load(Ordering::Acquire) {
-                                thread::yield_now();
-                            }
+                            let worker = Worker::new(name, cancelled);
                             for seq in 0..count {
                                 while !reader.try_consume(|bytes| {
                                     assert_eq!(bytes.len(), lengths[seq as usize % lengths.len()]);
                                     assert_eq!(bytes[..4], seq.to_ne_bytes());
                                     assert!(bytes[4..].iter().all(|b| *b == seq as u8));
                                 }) {
-                                    thread::yield_now();
+                                    if !worker.retry(seq) {
+                                        return;
+                                    }
                                 }
                             }
-                        });
-                    }
-                    start.store(true, Ordering::Release);
-                    for seq in 0..count {
+                        })
+                    });
+                    'records: for seq in 0..count {
                         while !writer.try_write_with(
                             lengths[seq as usize % lengths.len()],
                             |bytes| {
@@ -195,10 +204,15 @@ macro_rules! broadcast_tests {
                                 bytes[4..].fill(seq as u8);
                             },
                         ) {
-                            thread::yield_now();
+                            if !writer_worker.retry(seq) {
+                                break 'records;
+                            }
                         }
                     }
                     drop(writer);
+                    for reader in readers {
+                        support::join(reader);
+                    }
                 });
             }
         }

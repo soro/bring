@@ -30,6 +30,9 @@ impl<const B: usize, const S: usize, P: Publication> State<B, S, P> {
     }
 }
 
+/// Common factory for [packed](super::SizeWeightedSpmcByteRing) and
+/// [inline-header](super::InlineHeaderSpmcByteRing) broadcast byte rings.
+/// Use the named aliases to select the publication policy.
 pub struct Ring<const B: usize, const S: usize, P>(PhantomData<P>);
 
 impl<const B: usize, const S: usize, P: Publication> EndpointTypes for Ring<B, S, P> {
@@ -38,12 +41,15 @@ impl<const B: usize, const S: usize, P: Publication> EndpointTypes for Ring<B, S
 }
 
 impl<const B: usize, const S: usize, P: Publication> Ring<B, S, P> {
+    /// Total logical bytes for headers and payloads.
     pub const CAPACITY: usize = B;
+    /// Logical bytes per segment.
     pub const SEGMENT_SIZE: usize = B / S;
+    /// Largest payload that fits in an empty segment after its four-byte header.
     pub const MAX_RECORD_SIZE: usize = Self::SEGMENT_SIZE - HEADER;
 
-    /// Returns the only writer and a clonable subscription handle. The segment
-    /// count must be a power of two >= 2 and divide the byte capacity evenly.
+    /// Returns the only [`Writer`] and a cloneable [`Subscriptions`] handle.
+    /// Each reader joins at the tail observed during registration.
     pub fn create() -> (Writer<B, S, P>, Subscriptions<B, S, P>) {
         const {
             assert!(S >= 2 && S.is_power_of_two() && B.is_multiple_of(S));
@@ -75,6 +81,7 @@ impl<const B: usize, const S: usize, P: Publication> Ring<B, S, P> {
     }
 }
 
+/// Sole producer. Each successful write publishes one complete record.
 #[repr(align(64))]
 pub struct Writer<const B: usize, const S: usize, P: Publication> {
     state: Arc<State<B, S, P>>,
@@ -109,8 +116,11 @@ impl<const B: usize, const S: usize, P: Publication> Writer<B, S, P> {
         true
     }
 
-    /// Fills and immediately publishes one record. Returns false without
+    /// Fills and immediately publishes one record. Returns `false` without
     /// invoking `fill` if the record is too large or a reader prevents reuse.
+    /// Fill the entire payload. The slice can contain bytes from a previous
+    /// record. If the callback panics, the record remains unpublished.
+    #[must_use = "false means the record was not published"]
     pub fn try_write_with(&mut self, len: usize, fill: impl FnOnce(&mut [u8])) -> bool {
         let max = Ring::<B, S, P>::MAX_RECORD_SIZE;
         if len > max || (self.offset > max - len && !self.advance_segment()) {
@@ -138,12 +148,15 @@ impl<const B: usize, const S: usize, P: Publication> Writer<B, S, P> {
         true
     }
 
-    /// Copies the provided bytes into one record.
+    /// Copies and publishes one record. Returns `false` if its length exceeds
+    /// [`MAX_RECORD_SIZE`](Ring::MAX_RECORD_SIZE) or a reader prevents segment reuse.
+    #[must_use = "false means the record was not published"]
     pub fn try_write(&mut self, bytes: &[u8]) -> bool {
         self.try_write_with(bytes.len(), |out| out.copy_from_slice(bytes))
     }
 }
 
+/// Cloneable registration handle. Holding it alone does not pin any segment.
 pub struct Subscriptions<const B: usize, const S: usize, P> {
     state: Arc<State<B, S, P>>,
 }
@@ -158,7 +171,7 @@ impl<const B: usize, const S: usize, P> Clone for Subscriptions<B, S, P> {
 
 impl<const B: usize, const S: usize, P: Publication> Subscriptions<B, S, P> {
     /// Pins an open segment and starts at a tail observed during the call. A
-    /// racing registration or handoff can return None; the caller may retry.
+    /// racing registration or handoff can return `None` and the caller may retry.
     pub fn try_subscribe(&self) -> Option<Reader<B, S, P>> {
         // Bound all outstanding pins, including registrations in progress, so
         // the low bits cannot overflow into CLOSED during any transfer.
@@ -191,6 +204,7 @@ impl<const B: usize, const S: usize, P: Publication> Subscriptions<B, S, P> {
     }
 }
 
+/// One subscriber. Dropping it releases the current segment pin.
 #[repr(align(64))]
 pub struct Reader<const B: usize, const S: usize, P: Publication> {
     state: Arc<State<B, S, P>>,
@@ -211,8 +225,9 @@ impl<const B: usize, const S: usize, P: Publication> Reader<B, S, P> {
         }
     }
 
-    /// Borrows the next record for the duration of `consume`. If the callback
-    /// unwinds, the reader stays on the same record.
+    /// Borrows the next record for the duration of `consume`. Returns `false`
+    /// without calling it when no record is visible. If the callback unwinds,
+    /// the reader stays on the same record.
     pub fn try_consume(&mut self, consume: impl FnOnce(&[u8])) -> bool {
         let mut frame = self.observe();
         if let Frame::Sealed = frame {

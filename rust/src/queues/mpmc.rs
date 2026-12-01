@@ -6,7 +6,7 @@
 //! contiguous range of tickets certified by their latest scan. Claims are
 //! FIFO; concurrent calls may return in a different order.
 //!
-//! [`Endpoints`] selects automatic rotation. Choose [`MaskedMpmcQueue`] to
+//! [`MpmcQueue`] selects automatic rotation. Choose [`ManualResetMpmcQueue`] to
 //! reset an empty, quiescent queue on the application's schedule.
 //!
 //! # Configuration
@@ -446,7 +446,11 @@ impl<T: Copy, const C: usize, const P: usize, const N: usize, const B: usize, co
     type Reader = Endpoint<T, C, B, L, true, false>;
 }
 
-/// The default MPMC endpoint bundle rotates automatically.
+/// The standard work-sharing queue rotates its cursors automatically.
+#[doc(inline)]
+pub use RotatingMaskedMpmcQueue as MpmcQueue;
+
+/// The endpoint bundle returned by [`MpmcQueue::create`].
 pub use RotatingMaskedMpmcQueue as Endpoints;
 
 impl<T: Copy, const C: usize, const P: usize, const N: usize, const B: usize, const L: u64>
@@ -480,6 +484,10 @@ pub struct MaskedMpmcQueue<
     /// The `N` [consumers](Endpoint::try_pop). Collect them again for a quiescent reset.
     pub readers: [ReaderOf<Self>; N],
 }
+
+/// A work-sharing queue with caller-scheduled quiescent reset.
+#[doc(inline)]
+pub use MaskedMpmcQueue as ManualResetMpmcQueue;
 
 impl<T: Copy, const C: usize, const P: usize, const N: usize, const B: usize> EndpointTypes
     for MaskedMpmcQueue<T, C, P, N, B>

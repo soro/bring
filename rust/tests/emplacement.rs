@@ -51,8 +51,16 @@ fn spmc_subscribers_borrow_the_constructed_record_in_place() {
     let mut a = joins.try_subscribe().unwrap();
     let mut b = joins.try_subscribe().unwrap();
     assert!(w.try_emplace(Frame::init(42)));
-    assert!(a.try_consume(|f| f.check(42)));
-    assert!(b.try_consume(|f| f.check(42)));
+    assert_eq!(a.try_consume(|f| f.check(42)), Some(()));
+    let sequence = b.try_consume(|f| {
+        f.check(42);
+        f.sequence
+    });
+    assert_eq!(sequence, Some(42));
+    assert_eq!(
+        b.try_consume(|_| panic!("empty reader called back")),
+        None::<u32>
+    );
 }
 
 #[test]
@@ -93,4 +101,27 @@ fn spmc_constructor_panic_preserves_tail_at_segment_boundary() {
     assert!(w.try_emplace(array_from_fn(|_| 3)));
     assert_eq!(r.try_pop(), Some([3; 4]));
     assert_eq!(late.try_pop(), Some([3; 4]));
+}
+
+#[test]
+fn spmc_lazy_push_skips_blocked_construction_and_recovers_after_a_panic() {
+    let (mut writer, subscriptions) = SpmcBroadcastQueue::<u32, 4, 2, 1>::create();
+    let mut reader = subscriptions.try_subscribe().unwrap();
+    for value in 0..4 {
+        assert!(writer.try_push_with(|| value));
+    }
+    assert!(!writer.try_push_with(|| panic!("blocked writer called constructor")));
+    for value in 0..4 {
+        assert_eq!(reader.try_pop(), Some(value));
+    }
+
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        writer.try_push_with(|| panic!("constructor failed after segment handoff"))
+    }));
+    assert!(result.is_err());
+    assert_eq!(reader.try_pop(), None);
+    let mut late = subscriptions.try_subscribe().unwrap();
+    assert!(writer.try_push_with(|| 4));
+    assert_eq!(reader.try_pop(), Some(4));
+    assert_eq!(late.try_pop(), Some(4));
 }

@@ -3,6 +3,30 @@ use bring::queues::spmc::SpmcBroadcastQueue;
 use loom::{model::Builder, thread};
 
 #[test]
+fn completed_block_and_partial_next_block_are_visible() {
+    let mut model = Builder::new();
+    model.preemption_bound = Some(2);
+    model.check(|| {
+        let (mut writer, joins) = SpmcBroadcastQueue::<u32, 4, 2, 2>::create();
+        let mut reader = joins.try_subscribe().unwrap();
+        let producer = thread::spawn(move || {
+            assert_eq!(writer.write_batch(&[10, 11]), 2);
+            assert!(writer.try_push_with(|| 12));
+        });
+        let mut expected = 10;
+        while let Some(value) = reader.try_pop() {
+            assert_eq!(value, expected);
+            expected += 1;
+        }
+        producer.join().unwrap();
+        for value in expected..=12 {
+            assert_eq!(reader.try_pop(), Some(value));
+        }
+        assert_eq!(reader.try_pop(), None);
+    });
+}
+
+#[test]
 fn protected_handoff_orders_payload_reuse() {
     let mut model = Builder::new();
     model.preemption_bound = Some(2);

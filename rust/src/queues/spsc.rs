@@ -15,7 +15,8 @@
 //! - `BLOCK` is the publication block size in items. Choose a power of two
 //!   that fits in one segment. Zero (the default) selects the smaller of
 //!   64 and the segment size. The banked writer switches banks at block
-//!   boundaries. The two-tier writer updates its coarse cursor there.
+//!   boundaries. The two-tier writer updates its coarse cursor there for
+//!   blocks larger than one. With one-item blocks it uses only the exact cursor.
 
 use super::WriteBatch;
 use super::init::InPlaceInit;
@@ -131,7 +132,7 @@ mod publication {
         fn publish(&self, start: usize, count: usize, block: usize, _: usize) {
             let end = start.wrapping_add(count);
             self.exact.0.store(end, Ordering::Release);
-            if (end & (block - 1)) < count {
+            if block > 1 && (end & (block - 1)) < count {
                 self.completed
                     .0
                     .store(end & !(block - 1), Ordering::Release);
@@ -139,13 +140,14 @@ mod publication {
         }
 
         #[inline]
-        fn acquire(&self, pos: usize, _: usize, capacity: usize) -> usize {
-            let boundary = self.completed.0.load(Ordering::Acquire);
-            if available(boundary, pos, capacity) {
-                boundary
-            } else {
-                self.exact.0.load(Ordering::Acquire)
+        fn acquire(&self, pos: usize, block: usize, capacity: usize) -> usize {
+            if block > 1 {
+                let boundary = self.completed.0.load(Ordering::Acquire);
+                if available(boundary, pos, capacity) {
+                    return boundary;
+                }
             }
+            self.exact.0.load(Ordering::Acquire)
         }
     }
 }
@@ -241,11 +243,11 @@ impl<T, const N: usize, P: Publication> Shared<T, N, P> {
 pub type BankedSpscQueue<T, const N: usize, const SEGMENTS: usize = 0, const BLOCK: usize = 0> =
     Queue<T, N, SEGMENTS, BLOCK, publication::Banked>;
 
-/// The default single-producer, single-consumer queue uses banked publication.
+/// The default single-producer, single-consumer queue uses two-tier publication.
 /// Choose the [queue parameters](self#configuration), then call
 /// [`create()`](Queue::create) to obtain the [`Writer`] and [`Reader`].
 pub type SpscQueue<T, const N: usize, const SEGMENTS: usize = 0, const BLOCK: usize = 0> =
-    BankedSpscQueue<T, N, SEGMENTS, BLOCK>;
+    TwoTierSpscQueue<T, N, SEGMENTS, BLOCK>;
 
 /// Exact publication after every commit and a separate completed-block cursor.
 /// Choose the [queue parameters](self#configuration), then call
@@ -364,6 +366,7 @@ impl<T: Copy, const N: usize, const S: usize, const B: usize, P: Publication>
     }
 
     /// Calls the constructor only when space is available. A panic publishes nothing.
+    #[must_use = "false means the item was not published"]
     #[inline]
     pub fn try_push_with(&mut self, construct: impl FnOnce() -> T) -> bool {
         if !self.prepare() {
@@ -380,6 +383,7 @@ impl<T: Copy, const N: usize, const S: usize, const B: usize, P: Publication>
 
     /// Construct one item directly in its final slot. A full queue skips the
     /// initializer. A panic during construction leaves the slot unpublished.
+    #[must_use = "false means the item was not published"]
     #[inline]
     pub fn try_emplace(&mut self, init: InPlaceInit<T, impl FnOnce(*mut T)>) -> bool {
         if !self.prepare() {
@@ -395,7 +399,28 @@ impl<T: Copy, const N: usize, const S: usize, const B: usize, P: Publication>
         true
     }
 
-    /// Copies the largest accepted contiguous prefix; stops at the physical ring end.
+    /// Copies the largest contiguous prefix that fits before the physical ring end.
+    /// A short write leaves the suffix with the caller. Zero means no progress.
+    ///
+    /// ```
+    /// # #[cfg(not(feature = "loom"))] {
+    /// use bring::queues::spsc::SpscQueue;
+    ///
+    /// let (mut writer, mut reader) = SpscQueue::<u32, 4>::create();
+    /// let mut pending = &[10, 11, 12, 13, 14, 15][..];
+    /// while !pending.is_empty() {
+    ///     let written = writer.push_slice(pending);
+    ///     if written == 0 {
+    ///         break; // Keep the suffix until the reader frees space.
+    ///     }
+    ///     pending = &pending[written..];
+    /// }
+    /// assert_eq!(pending, &[14, 15]);
+    /// assert_eq!(reader.consume_batch(4, |items| assert_eq!(items, &[10, 11, 12, 13])), 4);
+    /// assert_eq!(writer.push_slice(pending), pending.len());
+    /// # }
+    /// ```
+    #[must_use = "only the returned prefix was published; retain the remaining input"]
     #[inline]
     pub fn push_slice(&mut self, values: &[T]) -> usize {
         let count = self.batch_size(values.len());
@@ -412,7 +437,10 @@ impl<T: Copy, const N: usize, const S: usize, const B: usize, P: Publication>
         count
     }
 
-    /// Constructs a contiguous batch. A panic leaves the entire batch unpublished.
+    /// Constructs up to `requested` contiguous items and returns the number published.
+    /// Each call to `make` receives an index starting at zero for this batch.
+    /// A panic leaves the entire batch unpublished.
+    #[must_use = "the returned count is the number of items published"]
     #[inline]
     pub fn produce_batch(&mut self, requested: usize, mut make: impl FnMut(usize) -> T) -> usize {
         let count = self.batch_size(requested);
@@ -434,6 +462,7 @@ impl<T: Copy, const N: usize, const S: usize, const B: usize, P: Publication>
     /// Lend up to `requested` writable slots, stopping at the physical ring end.
     /// Publish and return the number initialized through the batch on normal return.
     /// If no slots are available the callback is skipped. A panic publishes nothing.
+    #[must_use = "the returned count is the number of items published"]
     #[inline]
     pub fn produce_up_to(
         &mut self,
@@ -516,7 +545,12 @@ impl<T: Copy, const N: usize, const S: usize, const B: usize, P: Publication>
         self.try_consume(|value| *value)
     }
 
-    /// Borrows the next value. If the callback panics the item stays at the front.
+    /// Borrows the next item and returns `Some(consume(item))`. For example,
+    /// `reader.try_consume(|quote| quote.price)` extracts a price without copying
+    /// the rest of the quote. When the callback returns, the borrow ends and the
+    /// reader advances. Use [`try_pop`](Self::try_pop) for an owned copy of the item.
+    /// If no item is visible, returns `None` without invoking the callback.
+    /// If the callback panics, the item stays at the front.
     #[inline]
     pub fn try_consume<R>(&mut self, consume: impl FnOnce(&T) -> R) -> Option<R> {
         if !self.prepare() {

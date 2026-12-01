@@ -1,7 +1,8 @@
 #![cfg(target_has_atomic = "64")]
 
 use bring::queues::mpmc::{
-    Endpoint, Endpoints, MaskedMpmcQueue, RotatingMaskedMpmcQueue, TryPopError, TryPushError,
+    Endpoint, Endpoints, ManualResetMpmcQueue, MaskedMpmcQueue, MpmcQueue, RotatingMaskedMpmcQueue,
+    TryPopError, TryPushError,
 };
 use std::thread;
 use std::time::{Duration, Instant};
@@ -9,7 +10,7 @@ use std::time::{Duration, Instant};
 #[test]
 fn reset_requires_all_the_endpoints_of_one_empty_queue() {
     type Q = MaskedMpmcQueue<u32, 8, 2, 2, 4>;
-    let mut q = Q::create();
+    let mut q: Q = ManualResetMpmcQueue::create();
     let mut other = Q::create();
     std::mem::swap(&mut q.readers[1], &mut other.readers[0]);
     assert!(!q.try_reset_quiescent());
@@ -48,7 +49,7 @@ fn reset_requires_all_the_endpoints_of_one_empty_queue() {
 
 #[test]
 fn dormant_endpoints_cross_epochs_without_reusing_cached_permissions() {
-    let mut q: RotatingMaskedMpmcQueue<u32, 4, 2, 2, 2, 1> = Endpoints::create();
+    let mut q: RotatingMaskedMpmcQueue<u32, 4, 2, 2, 2, 1> = MpmcQueue::create();
     q.writers[0].try_push(0).unwrap();
     assert_eq!(q.readers[0].try_pop(), Ok(0));
     for i in 1..129 {

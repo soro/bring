@@ -29,21 +29,34 @@
 //! assert!(b.try_consume(|record| assert_eq!(record, b"tick")));
 //! ```
 //!
-//! In an MPMC work-sharing queue, one reader claims each item. `Endpoints`
+//! In an MPMC work-sharing queue, one reader claims each item. `MpmcQueue`
 //! selects automatic rotation. Construct the value before pushing and process
 //! the returned value after popping. A panic in that caller code leaves no
 //! outstanding ticket.
 //!
 //! ```
 //! # #[cfg(target_has_atomic = "64")] {
-//! use bring::queues::mpmc::{Endpoints, TryPopError};
-//! let mut q = Endpoints::<u32, 1024, 2, 2>::create();
-//! assert_eq!(q.writers[0].try_push(7), Ok(()));
-//! assert_eq!(q.readers[1].try_pop(), Ok(7));
-//! assert_eq!(q.readers[0].try_pop(), Err(TryPopError::Unavailable));
+//! use bring::queues::mpmc::{MpmcQueue, TryPopError};
+//! let queue = MpmcQueue::<u32, 1024, 2, 2>::create();
+//! let [mut orders, mut cancels] = queue.writers;
+//! orders.try_push(7).unwrap();
+//! cancels.try_push(8).unwrap();
+//!
+//! // Both items are published. Move one reader to each worker to claim one apiece.
+//! let workers = queue.readers.map(|mut reader| std::thread::spawn(move || loop {
+//!     match reader.try_pop() {
+//!         Ok(item) => return item,
+//!         Err(TryPopError::Contended) => continue,
+//!         Err(other) => panic!("expected a published item, got {other:?}"),
+//!     }
+//! }));
+//! let mut received = workers.map(|worker| worker.join().unwrap());
+//! received.sort_unstable();
+//! assert_eq!(received, [7, 8]);
 //! # }
 //! ```
 #![forbid(unsafe_op_in_unsafe_fn)]
+#![warn(missing_docs)]
 
 /// Fixed-size values for single-reader transfer, broadcast, or work sharing.
 pub mod queues {

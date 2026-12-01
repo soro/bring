@@ -1,7 +1,8 @@
 //! Lossless, single-writer broadcast of fixed-size values to independent readers.
 //! A subscriber starts at a live tail. Slow or idle readers can stop segment reuse.
-//! Publishing every item to an exact cursor and completed blocks to a second cursor
-//! lets a reader consume a previously acquired prefix without polling after every item.
+//! A reader can consume a previously acquired prefix without polling after every item.
+//! Each write publishes the exact tail. Blocks larger than one also publish their
+//! completed boundaries to a separate cursor.
 
 use super::WriteBatch;
 use super::init::InPlaceInit;
@@ -56,15 +57,6 @@ impl<T, const N: usize> State<T, N> {
     // The caller controls the initialized range, its pin and synchronization.
     fn slot(&self, pos: usize) -> *mut T {
         self.payload.0.get().cast::<T>().wrapping_add(pos & (N - 1))
-    }
-
-    fn published_after(&self, pos: usize) -> Option<usize> {
-        let block = self.block_end.0.load(Acquire);
-        if (1..=N).contains(&block.wrapping_sub(pos)) {
-            return Some(block);
-        }
-        let tail = self.tail.0.load(Acquire);
-        (1..=N).contains(&tail.wrapping_sub(pos)).then_some(tail)
     }
 
     #[cfg(feature = "loom")]
@@ -223,30 +215,43 @@ impl<T: Copy + Send + Sync, const N: usize, const S: usize, const B: usize> Writ
         self.pos = self.pos.wrapping_add(count);
         self.state.tail.0.store(self.pos, Release);
         let mask = SpmcBroadcastQueue::<T, N, S, B>::BLOCK - 1;
-        if (self.pos & mask) < count {
+        if mask != 0 && (self.pos & mask) < count {
             self.state.block_end.0.store(self.pos & !mask, Release);
         }
     }
 
     /// Publish one item. A blocked writer gets the offered value back.
     pub fn try_push(&mut self, value: T) -> Result<(), T> {
+        if self.try_push_with(|| value) {
+            Ok(())
+        } else {
+            Err(value)
+        }
+    }
+
+    /// Calls the constructor only when space is available. A panic publishes nothing.
+    /// Use [`try_emplace`](Self::try_emplace) to initialize the final slot directly.
+    #[must_use = "false means the item was not published"]
+    #[inline]
+    pub fn try_push_with(&mut self, construct: impl FnOnce() -> T) -> bool {
         if !self.prepare_write() {
-            return Err(value);
+            return false;
         }
         {
             #[cfg(feature = "loom")]
             let _access = self.state.write_access(self.pos, 1);
             // SAFETY: this writer alone may access the next unpublished slot.
             unsafe {
-                self.state.slot(self.pos).write(value);
+                self.state.slot(self.pos).write(construct());
             }
         }
         self.publish(1);
-        Ok(())
+        true
     }
 
     /// Construct one item directly in its final slot. A blocked writer skips
     /// the initializer. A panic during construction leaves the slot unpublished.
+    #[must_use = "false means the item was not published"]
     #[inline]
     pub fn try_emplace(&mut self, init: InPlaceInit<T, impl FnOnce(*mut T)>) -> bool {
         if !self.prepare_write() {
@@ -271,6 +276,9 @@ impl<T: Copy + Send + Sync, const N: usize, const S: usize, const B: usize> Writ
     }
 
     /// Publish a contiguous prefix of the input, stopping at the segment boundary.
+    /// Advance the input by the returned count. If the count is zero, keep the
+    /// remaining input until the readers free a segment.
+    #[must_use = "only the returned prefix was published; retain the remaining input"]
     pub fn write_batch(&mut self, values: &[T]) -> usize {
         let count = self.batch_size(values.len());
         if count == 0 {
@@ -292,6 +300,7 @@ impl<T: Copy + Send + Sync, const N: usize, const S: usize, const B: usize> Writ
     /// Lend up to `requested` writable slots, stopping at the segment boundary.
     /// Publish and return the number initialized through the batch on normal return.
     /// If no slots are available the callback is skipped. A panic publishes nothing.
+    #[must_use = "the returned count is the number of items published"]
     #[inline]
     pub fn produce_up_to(
         &mut self,
@@ -382,12 +391,24 @@ impl<T: Copy + Send + Sync, const N: usize, const S: usize, const B: usize>
 }
 
 impl<T: Copy + Send + Sync, const N: usize, const S: usize, const B: usize> Reader<T, N, S, B> {
+    fn published_end(&self) -> Option<usize> {
+        let pos = self.pos;
+        if SpmcBroadcastQueue::<T, N, S, B>::BLOCK > 1 {
+            let block = self.state.block_end.0.load(Acquire);
+            if (1..=N).contains(&block.wrapping_sub(pos)) {
+                return Some(block);
+            }
+        }
+        let tail = self.state.tail.0.load(Acquire);
+        (1..=N).contains(&tail.wrapping_sub(pos)).then_some(tail)
+    }
+
     fn prepare_read(&mut self) -> bool {
         if self.pos != self.limit {
             return true;
         }
         if self.pos == self.published {
-            let Some(end) = self.state.published_after(self.pos) else {
+            let Some(end) = self.published_end() else {
                 return false;
             };
             self.published = end;
@@ -408,29 +429,42 @@ impl<T: Copy + Send + Sync, const N: usize, const S: usize, const B: usize> Read
         true
     }
 
-    /// Borrow one record for the duration of the callback. If it unwinds, the
-    /// position stays at that record and its segment remains pinned.
-    pub fn try_consume(&mut self, consume: impl FnOnce(&T)) -> bool {
+    /// Borrows the next item and returns `Some(consume(item))`. On normal
+    /// return, only this subscriber advances. If no item is visible, returns
+    /// `None` without invoking the callback. If the callback panics, this
+    /// reader stays at the item and keeps its segment pinned.
+    ///
+    /// Use [`try_pop`](Self::try_pop) for an owned copy of the whole item.
+    ///
+    /// ```
+    /// # #[cfg(not(feature = "loom"))] {
+    /// use bring::queues::spmc::SpmcBroadcastQueue;
+    /// let (mut writer, subscriptions) = SpmcBroadcastQueue::<[u8; 128], 4>::create();
+    /// let mut reader = subscriptions.try_subscribe().unwrap();
+    /// writer.try_push([0; 128]).unwrap();
+    /// assert_eq!(reader.try_consume(|packet| packet[0] != 0), Some(false));
+    /// assert_eq!(reader.try_consume(|packet| packet[0] != 0), None);
+    /// # }
+    /// ```
+    pub fn try_consume<R>(&mut self, consume: impl FnOnce(&T) -> R) -> Option<R> {
         if !self.prepare_read() {
-            return false;
+            return None;
         }
-        {
+        let result = {
             #[cfg(feature = "loom")]
             let _access = self.state.read_access(self.pos, 1);
             // SAFETY: publication was acquired and this endpoint holds the
             // segment pin through the callback. All overlapping readers use &T.
-            consume(unsafe { &*self.state.slot(self.pos) });
-        }
+            consume(unsafe { &*self.state.slot(self.pos) })
+        };
         self.pos = self.pos.wrapping_add(1);
-        true
+        Some(result)
     }
 
     /// Copies the next published item and advances only this subscriber.
     /// Returns `None` when no new item is visible.
     pub fn try_pop(&mut self) -> Option<T> {
-        let mut value = None;
-        self.try_consume(|item| value = Some(*item));
-        value
+        self.try_consume(|item| *item)
     }
 
     /// Borrow at most one contiguous segment prefix through the callback.

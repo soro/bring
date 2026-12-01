@@ -1,10 +1,19 @@
 #![cfg(not(feature = "loom"))]
 mod support;
 
-use bring::queues::spsc::{BankedSpscQueue, TwoTierSpscQueue};
+use bring::queues::spsc::{BankedSpscQueue, SpscQueue, TwoTierSpscQueue};
+use std::any::TypeId;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::AtomicBool;
 use support::Worker;
+
+#[test]
+fn default_queue_selects_two_tier_publication() {
+    assert_eq!(
+        TypeId::of::<SpscQueue<u32, 64, 2, 4>>(),
+        TypeId::of::<TwoTierSpscQueue<u32, 64, 2, 4>>(),
+    );
+}
 
 macro_rules! contract {
     ($module:ident, $policy:ident) => {

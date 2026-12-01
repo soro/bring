@@ -275,15 +275,19 @@ impl<const C: usize, const S: usize, const G: usize, const B: usize, const K: us
         true
     }
 
-    /// Copies one record into the ring; returns false when it cannot fit yet
-    /// or its length exceeds the maximum.
+    /// Copies one record into the ring. Before retrying variable-size input,
+    /// check its length against [`MAX_RECORD_SIZE`](SpscByteRing::MAX_RECORD_SIZE).
+    /// A valid record returns `false` only when the next segment cannot be reused yet.
+    #[must_use = "false means the record was not published"]
     pub fn try_write(&mut self, bytes: &[u8]) -> bool {
         self.try_write_with(bytes.len(), |out| out.copy_from_slice(bytes))
     }
 
     /// Calls `fill` once with the unpublished payload and publishes on return.
-    /// A failed attempt skips the callback. A panic leaves the record unpublished.
+    /// An oversized record or a busy next segment returns `false` without calling
+    /// `fill`. A panic leaves the record unpublished.
     /// Payload bytes are initialized but may retain contents from an earlier lap.
+    #[must_use = "false means the record was not published"]
     pub fn try_write_with(&mut self, size: usize, fill: impl FnOnce(&mut [u8])) -> bool {
         if size > SpscByteRing::<C, S, RecordBanking<G, B>, K>::MAX_RECORD_SIZE {
             return false;

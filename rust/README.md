@@ -42,6 +42,13 @@ automatically. Choose `ManualResetMpmcQueue` to schedule resets at
 quiescence. The explicit `TwoTierSpscQueue`, `RotatingMaskedMpmcQueue`,
 and `MaskedMpmcQueue` names remain available.
 
+For byte records, use `buffers::spsc::SpscByteRing` for one reader. Its
+`CachedRecordBankedSpscByteRing` policy caches the current segment addresses.
+Choose `RecordBankedSpscByteRing` to compute those addresses on access.
+For broadcast, `buffers::spmc::SpmcBroadcastByteRing` uses the
+`InlineHeaderSpmcByteRing` policy. Choose `SizeWeightedSpmcByteRing` for
+packed records with banked publication.
+
 The MPMC module requires a target with 64-bit atomics. Its writer takes an
 already constructed value and its reader returns an owned value. User code can
 unwind during construction or processing without abandoning a claimed ticket.
@@ -64,7 +71,7 @@ the crate's landing page to `target/doc/bring/index.html` in the workspace.
 Start with `queues` for fixed-size values or `buffers` for variable-length
 records. The `Writer::push_slice` example in `queues::spsc` shows how to keep
 the unwritten suffix of a batch. The `buffers::spmc` example checks the maximum
-record size before retrying a write. Both broadcast byte-ring aliases link to
+record size before retrying a write. The broadcast byte-ring aliases link to
 their common factory and endpoint method signatures.
 
 Run `cargo test -p bring-queues --doc` to check the examples. To check for
@@ -80,9 +87,9 @@ bank every eight records and cycles through eight banks per segment.
 
 ```rust
 use bring::{ReaderOf, WriterOf};
-use bring::buffers::spsc::{CachedRecordBankedSpscByteRing, RecordBanking};
+use bring::buffers::spsc::{RecordBanking, SpscByteRing};
 
-type Feed = CachedRecordBankedSpscByteRing<65536, 4, RecordBanking<4, 8>>;
+type Feed = SpscByteRing<65536, 4, RecordBanking<4, 8>>;
 
 struct Receiver {
     input: ReaderOf<Feed>,

@@ -1,7 +1,8 @@
 mod support;
 
 use bring::buffers::spsc::{
-    CachedRecordBankedSpscByteRing, Reader, RecordBankedSpscByteRing, RecordBanking, Writer,
+    CachedRecordBankedSpscByteRing, Reader, RecordBankedSpscByteRing, RecordBanking, SpscByteRing,
+    Writer,
 };
 use bring::{ReaderOf, WriterOf};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -75,7 +76,8 @@ fn computed_addresses_and_cached_addresses_have_the_same_callback_contract() {
     assert_eq!(Cached::MAX_RECORD_SIZE, 61);
     let (writer, reader): (WriterOf<Computed>, ReaderOf<Computed>) = Computed::create();
     callbacks_and_reclamation(writer, reader);
-    let (writer, reader): (WriterOf<Cached>, ReaderOf<Cached>) = Cached::create();
+    let (writer, reader): (WriterOf<Cached>, ReaderOf<Cached>) =
+        SpscByteRing::<130, 2, Banking>::create();
     callbacks_and_reclamation(writer, reader);
 }
 
@@ -159,6 +161,7 @@ fn transfer<const K: usize>(
 fn moved_endpoints_deliver_every_record_across_threads() {
     let (writer, reader) = RecordBankedSpscByteRing::<260, 4>::create();
     transfer(writer, reader);
-    let (writer, reader) = CachedRecordBankedSpscByteRing::<260, 4>::create();
+    type Cached = CachedRecordBankedSpscByteRing<260, 4>;
+    let (writer, reader): (WriterOf<Cached>, ReaderOf<Cached>) = SpscByteRing::<260, 4>::create();
     transfer(writer, reader);
 }

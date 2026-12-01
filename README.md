@@ -9,8 +9,8 @@ several items before it needs to poll a cache line another core is updating.
 
 | Who needs each item? | Fixed-size values | Variable-length records |
 | --- | --- | --- |
-| One writer sends to one reader (SPSC) | [`SpscQueue` or `BankedSpscQueue`](docs/queues/spsc/README.md) | [`RecordBankedSpscByteRing` or `CachedRecordBankedSpscByteRing`](docs/buffers/spsc/README.md) |
-| One writer sends to every current subscriber (SPMC broadcast) | [`SpmcBroadcastQueue`](docs/queues/spmc/README.md) | [`SizeWeightedSpmcByteRing` or `InlineHeaderSpmcByteRing`](docs/buffers/spmc/README.md) |
+| One writer sends to one reader (SPSC) | [`SpscQueue` or `BankedSpscQueue`](docs/queues/spsc/README.md) | [`SpscByteRing`](docs/buffers/spsc/README.md) |
+| One writer sends to every current subscriber (SPMC broadcast) | [`SpmcBroadcastQueue`](docs/queues/spmc/README.md) | [`SpmcBroadcastByteRing`](docs/buffers/spmc/README.md) |
 | Multiple writers share work among readers, one reader per item (MPMC) | [`MpmcQueue`](docs/queues/mpmc/README.md) | — |
 
 C++23, Rust and Mojo provide all three delivery models. The experimental
@@ -84,13 +84,14 @@ pair of cursors. A thread paused on the old pair cannot accidentally claim a
 ticket in the new one. `ManualResetMpmcQueue` lets the application drain the
 queue and schedule the reset itself. [MPMC design](docs/queues/mpmc/README.md) · [Manual reset](docs/queues/mpmc/masked.md)
 
-**Variable-length records.** The SPSC byte rings select a publication bank by
-record number and store the ending byte offset there. A reader can walk the
-records up to that offset after one publication load. The cached SPSC variant
-keeps the current segment’s base address in each endpoint. For broadcast,
-the size-weighted ring changes banks more often for large records. The inline-header ring
-publishes each record through its own header, so the reader finds both
-readiness and length where it is about to read the payload.
+**Variable-length records.** `SpscByteRing` selects a publication bank by record
+number and stores the ending byte offset there. One publication load lets the
+reader walk all records up to that offset. Each endpoint caches the current
+segment’s payload and metadata addresses. `SpmcBroadcastByteRing` publishes
+each record through its own header, so each subscriber finds both readiness
+and length alongside the payload. `SizeWeightedSpmcByteRing` is the packed
+broadcast alternative for readers that can often drain several records per
+publication load.
 [SPSC byte rings](docs/buffers/spsc/README.md) · [Broadcast byte rings](docs/buffers/spmc/README.md)
 
 ## Benchmarks and verification

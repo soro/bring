@@ -7,8 +7,8 @@ and synchronization protocol when the value is shared across workers.
 
 | Delivery | Fixed-size values (`bring.queues`) | Variable-length records (`bring.buffers`) |
 | --- | --- | --- |
-| One producer and one consumer | [`SpscQueue`, `BankedSpscQueue`](#one-producer-and-one-consumer) | [`RecordBankedSpscByteRing`, `CachedRecordBankedSpscByteRing`](#fill-a-variable-length-record) |
-| One producer and every current subscriber | [`SpmcBroadcastQueue`](#broadcast-to-subscribers) | [`SizeWeightedSpmcByteRing`, `InlineHeaderSpmcByteRing`](#broadcast-variable-length-records) |
+| One producer and one consumer | [`SpscQueue`, `BankedSpscQueue`](#one-producer-and-one-consumer) | [`SpscByteRing`, `RecordBankedSpscByteRing`](#fill-a-variable-length-record) |
+| One producer and every current subscriber | [`SpmcBroadcastQueue`](#broadcast-to-subscribers) | [`SpmcBroadcastByteRing`, `SizeWeightedSpmcByteRing`](#broadcast-variable-length-records) |
 | Multiple producers and one consumer per item | [`MpmcQueue`, `ManualResetMpmcQueue`](#share-work-among-consumers) | — |
 
 ## One producer and one consumer
@@ -147,12 +147,12 @@ another segment or end their subscription.
 ## Fill a variable-length record
 
 ```mojo
-from bring.buffers import RecordBankedSpscByteRing
+from bring.buffers import SpscByteRing
 from std.collections import ImmSpan, MutSpan
 from std.testing import assert_equal, assert_true
 
 def main() raises:
-    var ring = RecordBankedSpscByteRing[
+    var ring = SpscByteRing[
         capacity=4096, segments=4, records_per_bank=8, banks=8
     ].create()
     def fill(record: MutSpan[UInt8, _]):
@@ -181,9 +181,10 @@ unsuccessful `try_write_with` skips its callback.
 and skips the callback when no record is available.
 
 The two SPSC byte factories use the same packed format and select a publication
-bank by record count. `RecordBankedSpscByteRing` computes segment addresses
-from its position. `CachedRecordBankedSpscByteRing` saves the two base
-pointers in each endpoint and updates them on segment changes.
+bank by record count. `SpscByteRing` saves the two base pointers in each
+endpoint and updates them on segment changes. `CachedRecordBankedSpscByteRing`
+names the same type. `RecordBankedSpscByteRing` computes segment addresses
+from its position.
 
 ## Broadcast to subscribers
 
@@ -244,11 +245,12 @@ offers `try_consume(read)` and `reader^.unsubscribe()`.
 The writer lends a mutable payload to `fill` and each reader lends an immutable
 payload to `read`. [Byte-record example](#fill-a-variable-length-record)
 
-`SizeWeightedSpmcByteRing` packs frames and advances through its publication
-banks faster for large frames. One acquired end can cover several records.
-`InlineHeaderSpmcByteRing` publishes each frame through its own aligned
-length word and clears the following header first. Both permit a zero-length
-payload and cap the payload at `Ring.max_record_size`.
+`SpmcBroadcastByteRing` publishes each frame through its own aligned length
+word and clears the following header first. `InlineHeaderSpmcByteRing` names
+the same type. `SizeWeightedSpmcByteRing` packs frames and advances through
+its publication banks faster for large frames. One acquired end can cover
+several records. Both permit a zero-length payload and cap the payload at
+`Ring.max_record_size`.
 
 ## Share work among consumers
 

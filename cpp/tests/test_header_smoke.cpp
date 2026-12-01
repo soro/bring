@@ -1,9 +1,9 @@
-#include "bring/buffers/spmc/inline_header_spmc_byte_ring.hpp"
 #include "bring/buffers/spmc/size_weighted_spmc_byte_ring.hpp"
-#include "bring/buffers/spsc/record_banked_spsc_byte_ring.hpp"
 #include "bring/manual_reset_mpmc_queue.hpp"
 #include "bring/mpmc_queue.hpp"
 #include "bring/queues/spmc/spmc_broadcast_queue.hpp"
+#include "bring/spmc_broadcast_byte_ring.hpp"
+#include "bring/spsc_byte_ring.hpp"
 #include "bring/spsc_queue.hpp"
 
 #include <cstddef>
@@ -35,6 +35,11 @@ static_assert(std::is_same_v<bring::MpmcQueue<Payload, 8, 2, 2>, bring::Rotating
 static_assert(std::is_same_v<bring::MpmcQueue<Payload, 8, 2, 2, 4, 2>, bring::RotatingMaskedMpmcQueue<Payload, 8, 2, 2, 4, 2>>);
 static_assert(std::is_same_v<bring::ManualResetMpmcQueue<Payload, 8, 2, 2>, bring::MaskedMpmcQueue<Payload, 8, 2, 2>>);
 static_assert(std::is_same_v<bring::ManualResetMpmcQueue<Payload, 8, 2, 2, 4>, bring::MaskedMpmcQueue<Payload, 8, 2, 2, 4>>);
+
+constexpr bring::RecordBanking banking{.records_per_bank = 4, .bank_count = 2};
+static_assert(std::is_same_v<bring::SpscByteRing<1024, 4>, bring::CachedRecordBankedSpscByteRing<1024, 4>>);
+static_assert(std::is_same_v<bring::SpscByteRing<4096, 8, banking>, bring::CachedRecordBankedSpscByteRing<4096, 8, banking>>);
+static_assert(std::is_same_v<bring::SpmcBroadcastByteRing<1024, 4>, bring::InlineHeaderSpmcByteRing<1024, 4>>);
 
 template <typename Writer, typename Result>
 concept CanProduceBatch = requires(Writer &writer, Result (*fill)(std::span<Payload>) noexcept) { writer.produce_batch(1, fill); };
@@ -109,9 +114,9 @@ template <typename Buffer> static void check_spsc_buffer()
 int main()
 {
     check_broadcast_buffer<bring::SizeWeightedSpmcByteRing<1024, 4>>();
-    check_broadcast_buffer<bring::InlineHeaderSpmcByteRing<1024, 4>>();
+    check_broadcast_buffer<bring::SpmcBroadcastByteRing<1024, 4>>();
     check_spsc_buffer<bring::RecordBankedSpscByteRing<1024, 4>>();
-    check_spsc_buffer<bring::CachedRecordBankedSpscByteRing<1024, 4>>();
+    check_spsc_buffer<bring::SpscByteRing<1024, 4>>();
     check_work_queue<bring::ManualResetMpmcQueue<Payload, 4, 2, 2>>();
     check_work_queue<bring::MpmcQueue<Payload, 4, 2, 2>>();
     {

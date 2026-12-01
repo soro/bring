@@ -1,14 +1,15 @@
 # Broadcasting variable-length records
 
-One writer fills a record in place. Every subscribed reader can borrow those
-same bytes, in order, at its own pace. Each successful write publishes one
+`SpmcBroadcastByteRing` uses inline headers to broadcast variable-length
+records. One writer fills a record in place. Every subscribed reader can
+borrow those same bytes, in order, at its own pace. Each successful write publishes one
 complete record, even if the writer then goes idle. A slow subscriber can
 eventually stop the writer.
 
 | Choose | Frame layout | How a reader discovers available records |
 | --- | --- | --- |
+| [`SpmcBroadcastByteRing`](../../../cpp/include/bring/spmc_broadcast_byte_ring.hpp) (also named `InlineHeaderSpmcByteRing`) | A four-byte aligned header, payload, and zero to three alignment bytes | Acquires the length directly from the next header |
 | [`SizeWeightedSpmcByteRing`](../../../cpp/include/bring/buffers/spmc/size_weighted_spmc_byte_ring.hpp) | A four-byte length immediately followed by payload, packed at byte granularity | Acquires a byte end from one of eight banks, then walks records up to that end |
-| [`InlineHeaderSpmcByteRing`](../../../cpp/include/bring/buffers/spmc/inline_header_spmc_byte_ring.hpp) | A four-byte aligned header, payload, and zero to three alignment bytes | Acquires the length directly from the next header |
 
 Inline led every four-byte workload and every unpadded mixed-size workload in
 the six-policy comparison on a Ryzen 7 6800H. Size-weighted banking led every
@@ -19,12 +20,12 @@ subscribers. [Measurements and client workloads](https://github.com/soro/bring-b
 ## API and ownership
 
 ```cpp
-#include <bring/buffers/spmc/size_weighted_spmc_byte_ring.hpp>
+#include <bring/spmc_broadcast_byte_ring.hpp>
 #include <cstddef>
 #include <span>
 
 int main() {
-    using Ring = bring::SizeWeightedSpmcByteRing<1 << 20, 4>;
+    using Ring = bring::SpmcBroadcastByteRing<1 << 20, 4>;
     auto [writer, subscriptions] = Ring::create();
     auto reader = subscriptions.try_subscribe();
     if (!reader) return 1;
@@ -133,15 +134,15 @@ executable before measuring throughput. [Benchmark repository](https://github.co
 
 ## Rust
 
-`bring::buffers::spmc` exports `SizeWeightedSpmcByteRing` and
-`InlineHeaderSpmcByteRing`. Both return a writer and a clonable subscription
-handle from `create()`. Each reader can borrow the same record in place with
+`bring::buffers::spmc` exports the inline-header `SpmcBroadcastByteRing` and
+the packed `SizeWeightedSpmcByteRing`. Both return a writer and a clonable
+subscription handle from `create()`. Each reader can borrow the same record in place with
 `try_consume`. The callback lifetime and segment pin keep its bytes valid until
 the callback returns. The writer accepts a byte slice or a fill callback.
 [Rust implementation](../../../rust/src/buffers/spmc/mod.rs)
 
 ## Mojo
 
-`SizeWeightedSpmcByteRing` and `InlineHeaderSpmcByteRing` share an admission
-protocol and lend the record payload through scoped callbacks. Choose either
-format at construction. [Mojo broadcast API](../../../mojo/README.md#broadcast-to-subscribers)
+Import `SpmcBroadcastByteRing` from `bring.buffers` for inline publication or
+`SizeWeightedSpmcByteRing` for packed records. Both share the admission
+protocol and lend the record payload through scoped callbacks. [Mojo broadcast API](../../../mojo/README.md#broadcast-to-subscribers)

@@ -3,8 +3,9 @@
 //! stop the writer. Dropping the reader releases the pin.
 //!
 //! Both rings publish immediately, including the last frame before a writer
-//! goes idle. Size-weighted banking packs frames at byte granularity. Inline
-//! publication aligns each header and uses the header itself to publish.
+//! goes idle. [`SpmcBroadcastByteRing`] aligns each header and uses the header
+//! itself to publish. [`SizeWeightedSpmcByteRing`] packs frames at byte
+//! granularity and publishes their byte ends through banks.
 //!
 //! The arena is initialized once. A fill callback receives existing bytes that
 //! may remain from an earlier record. It should write the entire payload. An
@@ -38,8 +39,8 @@
 //! subscribers advance.
 //!
 //! ```
-//! use bring::{WriterOf, buffers::spmc::SizeWeightedSpmcByteRing};
-//! type Feed = SizeWeightedSpmcByteRing<4096, 4>;
+//! use bring::{WriterOf, buffers::spmc::SpmcBroadcastByteRing};
+//! type Feed = SpmcBroadcastByteRing<4096, 4>;
 //!
 //! fn publish(writer: &mut WriterOf<Feed>, record: &[u8]) -> Result<(), usize> {
 //!     if record.len() > Feed::MAX_RECORD_SIZE {
@@ -64,6 +65,12 @@ mod engine;
 mod publication;
 
 pub use engine::{Reader, Ring, Subscriptions, Writer};
+
+/// Default byte ring for one writer broadcasting to every subscribed reader.
+/// Publishes each record through its header, using [`InlineHeaderSpmcByteRing`].
+/// Call [`create()`](Ring::create) for a writer and a cloneable subscription handle.
+pub type SpmcBroadcastByteRing<const BYTES: usize, const SEGMENTS: usize> =
+    InlineHeaderSpmcByteRing<BYTES, SEGMENTS>;
 
 /// Packed variable-length frames. Eight banks are selected by a size-weighted record counter.
 /// Choose the [capacity and segment count](self#configuration), then call
@@ -91,7 +98,7 @@ pub mod size_weighted {
         super::engine::Subscriptions<B, S, super::publication::SizeWeighted>;
 }
 
-/// Endpoint types returned by [`InlineHeaderSpmcByteRing`].
+/// Endpoint types returned by [`SpmcBroadcastByteRing`] and [`InlineHeaderSpmcByteRing`].
 pub mod inline_header {
     /// Publishes frames through their headers with [`try_write`](super::Writer::try_write)
     /// or [`try_write_with`](super::Writer::try_write_with).

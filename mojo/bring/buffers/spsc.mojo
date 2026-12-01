@@ -333,7 +333,7 @@ Parameters:
 """
 
 
-comptime CachedRecordBankedSpscByteRing[
+comptime SpscByteRing[
     capacity: Int, segments: Int, records_per_bank: Int = 8, banks: Int = 8
 ] = _RecordBankedSpscByteRing[capacity, segments, records_per_bank, banks, True]
 """A packed SPSC byte ring whose endpoints cache the current segment addresses.
@@ -345,3 +345,7 @@ Parameters:
         Must be a positive power of two.
     banks: Number of publication banks per segment, a positive power of two.
 """
+
+
+comptime CachedRecordBankedSpscByteRing = SpscByteRing
+"""Explicit name for the cached record-banked policy used by `SpscByteRing`."""

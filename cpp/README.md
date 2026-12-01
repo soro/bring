@@ -25,12 +25,16 @@ destroying its endpoint.
 | Delivery | Payload | Queue or buffer |
 | --- | --- | --- |
 | One writer, one reader | Fixed-size values | bring::SpscQueue uses two-tier publication. Choose bring::BankedSpscQueue to rotate publication across cache lines. |
-| One writer, one reader | Variable-length records | bring::RecordBankedSpscByteRing computes segment addresses. bring::CachedRecordBankedSpscByteRing caches them in each endpoint. |
+| One writer, one reader | Variable-length records | bring::SpscByteRing caches segment addresses in each endpoint. Choose bring::RecordBankedSpscByteRing to compute them on access. |
 | One writer, every subscriber | Fixed-size values | bring::SpmcBroadcastQueue admits readers at the committed tail. |
-| One writer, every subscriber | Variable-length records | bring::SizeWeightedSpmcByteRing packs records and publishes byte ends. bring::InlineHeaderSpmcByteRing publishes through each record's header. |
+| One writer, every subscriber | Variable-length records | bring::SpmcBroadcastByteRing publishes through each record's header. Choose bring::SizeWeightedSpmcByteRing for tightly packed records and size-weighted publication banks. |
 | Multiple writers, one consumer per item | Fixed-size values | bring::MpmcQueue handles ticket rollover automatically. Choose bring::ManualResetMpmcQueue to schedule resets at quiescence. |
 
-Include `<bring/spsc_queue.hpp>` or `<bring/mpmc_queue.hpp>` for the defaults.
+For byte records, include `<bring/spsc_byte_ring.hpp>` or
+`<bring/spmc_broadcast_byte_ring.hpp>`. The defaults are aliases for
+`CachedRecordBankedSpscByteRing` and `InlineHeaderSpmcByteRing`, respectively.
+
+For typed queues, include `<bring/spsc_queue.hpp>` or `<bring/mpmc_queue.hpp>` for the defaults.
 Use `<bring/banked_spsc_queue.hpp>` or `<bring/manual_reset_mpmc_queue.hpp>`
 for the alternatives. When upgrading, rebuild all code that exchanges
 `SpscQueue` endpoints because their concrete type changed. Select

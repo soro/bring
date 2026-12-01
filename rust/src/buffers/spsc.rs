@@ -13,16 +13,17 @@
 //! bytes. A record stays in one segment, so the largest payload is
 //! `CAPACITY / SEGMENTS - 4` bytes.
 //!
-//! `Banking` defaults to [`RecordBanking<8, 8>`](RecordBanking). Choose
-//! [`RecordBankedSpscByteRing`] to compute segment addresses or
-//! [`CachedRecordBankedSpscByteRing`] to cache them in each endpoint.
-//! Both use the same frame format and settings.
+//! [`SpscByteRing`] caches the current segment's payload and metadata addresses
+//! in each endpoint. [`CachedRecordBankedSpscByteRing`] names the same policy
+//! explicitly. Choose [`RecordBankedSpscByteRing`] to compute the addresses
+//! on access. Both accept the same `Banking` policy, which defaults to
+//! [`RecordBanking<8, 8>`](RecordBanking).
 //!
 //! ```
 //! use bring::{ReaderOf, WriterOf};
-//! use bring::buffers::spsc::{CachedRecordBankedSpscByteRing, RecordBanking};
+//! use bring::buffers::spsc::{RecordBanking, SpscByteRing};
 //!
-//! type Feed = CachedRecordBankedSpscByteRing<65536, 4, RecordBanking<4, 8>>;
+//! type Feed = SpscByteRing<65536, 4, RecordBanking<4, 8>>;
 //! assert_eq!(Feed::MAX_RECORD_SIZE, 16_380);
 //!
 //! fn receive(input: &mut ReaderOf<Feed>) -> bool {
@@ -189,13 +190,18 @@ pub type CachedRecordBankedSpscByteRing<
     Banking = RecordBanking,
 > = SpscByteRing<CAPACITY, SEGMENTS, Banking, 1>;
 
-/// Shared factory for the [computed](RecordBankedSpscByteRing) and
-/// [cached](CachedRecordBankedSpscByteRing) address policies.
-/// The named aliases set `CACHE` to zero for computed addresses and one for
-/// cached addresses.
-pub struct SpscByteRing<const CAPACITY: usize, const SEGMENTS: usize, Banking, const CACHE: usize>(
-    PhantomData<Banking>,
-);
+/// Default single-writer, single-reader byte ring with cached segment addresses.
+///
+/// Choose the [capacity, segment count, and banking policy](self#configuration),
+/// then call [`create()`](Self::create). `CACHE` defaults to one, as in
+/// [`CachedRecordBankedSpscByteRing`]. [`RecordBankedSpscByteRing`] sets it to
+/// zero to compute addresses from the current segment number.
+pub struct SpscByteRing<
+    const CAPACITY: usize,
+    const SEGMENTS: usize,
+    Banking = RecordBanking,
+    const CACHE: usize = 1,
+>(PhantomData<Banking>);
 
 impl<const C: usize, const S: usize, const G: usize, const B: usize, const K: usize> EndpointTypes
     for SpscByteRing<C, S, RecordBanking<G, B>, K>

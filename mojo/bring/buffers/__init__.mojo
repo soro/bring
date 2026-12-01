@@ -1,9 +1,10 @@
 """Bounded buffers for variable-length records.
 
-Use `RecordBankedSpscByteRing` or `CachedRecordBankedSpscByteRing` to transfer
-records to one reader. Use `SizeWeightedSpmcByteRing` or
-`InlineHeaderSpmcByteRing` to broadcast to every current subscriber. In the
-signatures below, `Ring` denotes a factory with its geometry supplied.
+Use `SpscByteRing` to transfer records to one reader with cached segment
+addresses. Choose `RecordBankedSpscByteRing` to compute the addresses.
+Use `SpmcBroadcastByteRing` to publish through each record's header for every
+current subscriber, or `SizeWeightedSpmcByteRing` to publish through banks.
+In the signatures below, `Ring` denotes a factory with its geometry supplied.
 
 ### Create and distribute endpoints
 
@@ -37,5 +38,5 @@ Both endpoints skip their callback on failure. Keep the payload span and
 any pointer derived from it within the callback.
 """
 
-from .spmc import InlineHeaderSpmcByteRing, SizeWeightedSpmcByteRing
-from .spsc import CachedRecordBankedSpscByteRing, RecordBankedSpscByteRing
+from .spmc import InlineHeaderSpmcByteRing, SizeWeightedSpmcByteRing, SpmcBroadcastByteRing
+from .spsc import CachedRecordBankedSpscByteRing, RecordBankedSpscByteRing, SpscByteRing

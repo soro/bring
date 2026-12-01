@@ -385,7 +385,7 @@ Parameters:
 """
 
 
-comptime InlineHeaderSpmcByteRing[capacity: Int, segments: Int] = _Ring[
+comptime SpmcBroadcastByteRing[capacity: Int, segments: Int] = _Ring[
     capacity, segments, True
 ]
 """Broadcast each record by publishing its aligned length word in place.
@@ -397,3 +397,7 @@ Parameters:
     capacity: Logical record storage in bytes, divisible by segments.
     segments: Number of equal-sized segments, a power of two of at least two.
 """
+
+
+comptime InlineHeaderSpmcByteRing = SpmcBroadcastByteRing
+"""Explicit name for the inline-header policy used by `SpmcBroadcastByteRing`."""

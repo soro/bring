@@ -8,6 +8,8 @@ from bring.buffers import (
     InlineHeaderSpmcByteRing,
     RecordBankedSpscByteRing,
     SizeWeightedSpmcByteRing,
+    SpmcBroadcastByteRing,
+    SpscByteRing,
 )
 from bring.queues import (
     BankedSpscQueue,
@@ -72,7 +74,12 @@ def test_buffers() raises:
     assert_true(banked.writer.try_write(bytes))
     assert_true(banked.reader.try_consume(check))
 
-    var cached = CachedRecordBankedSpscByteRing[capacity=256, segments=2].create()
+    comptime Spsc = SpscByteRing[capacity=256, segments=2]
+    comptime assert Spsc == CachedRecordBankedSpscByteRing[capacity=256, segments=2]
+    comptime assert SpscByteRing[capacity=256, segments=2, records_per_bank=4, banks=2] == (
+        CachedRecordBankedSpscByteRing[capacity=256, segments=2, records_per_bank=4, banks=2]
+    )
+    var cached = Spsc.create()
     assert_true(cached.writer.try_write(bytes))
     assert_true(cached.reader.try_consume(check))
 
@@ -82,7 +89,9 @@ def test_buffers() raises:
     assert_true(weighted.writer.try_write(bytes))
     assert_true(weighted_reader.try_consume(check))
 
-    var inline_ring = InlineHeaderSpmcByteRing[capacity=256, segments=2].create()
+    comptime Broadcast = SpmcBroadcastByteRing[capacity=256, segments=2]
+    comptime assert Broadcast == InlineHeaderSpmcByteRing[capacity=256, segments=2]
+    var inline_ring = Broadcast.create()
     var inline_join = inline_ring.subscriptions.try_subscribe()
     var inline_reader = inline_join.take()
     assert_true(inline_ring.writer.try_write(bytes))

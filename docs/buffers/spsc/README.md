@@ -1,18 +1,20 @@
 # Record-banked SPSC byte ring
 
-`RecordBankedSpscByteRing` transfers variable-length records in FIFO order
-between one producer and one consumer. Both can work directly on bytes in a
-single allocation. Each successful write publishes the complete record before
-returning, even if the writer then goes idle.
+`SpscByteRing` transfers variable-length records in FIFO order between one
+producer and one consumer. It selects `CachedRecordBankedSpscByteRing`, which
+keeps the current segment’s payload and metadata addresses in each endpoint.
+Both endpoints can work directly on bytes in a single allocation. Each
+successful write publishes the complete record before returning, even if the
+writer then goes idle.
 
 ```cpp
-#include <bring/buffers/spsc/record_banked_spsc_byte_ring.hpp>
+#include <bring/spsc_byte_ring.hpp>
 #include <cstdint>
 #include <cstring>
 #include <span>
 
 int main() {
-    using Ring = bring::RecordBankedSpscByteRing<65536, 4>;
+    using Ring = bring::SpscByteRing<65536, 4>;
     auto [writer, reader] = Ring::create();
 
     const std::uint32_t sent = 42;
@@ -49,13 +51,13 @@ record can never fit, even if the reader drains the ring. This example lets
 the application cancel a send while the writer waits for space.
 
 ```cpp
-#include <bring/buffers/spsc/record_banked_spsc_byte_ring.hpp>
+#include <bring/spsc_byte_ring.hpp>
 #include <cstddef>
 #include <span>
 #include <stop_token>
 #include <thread>
 
-using Feed = bring::RecordBankedSpscByteRing<65536, 4>;
+using Feed = bring::SpscByteRing<65536, 4>;
 
 bool send(Feed::Writer& writer, std::span<const std::byte> payload,
           std::stop_token stop) {
@@ -120,15 +122,17 @@ position, endpoint state and payload allocation.
 
 `RecordBankedSpscByteRing` computes the addresses of the current segment's
 bytes and publication metadata from its segment number.
-`CachedRecordBankedSpscByteRing`, in the same header, keeps those two pointers
+`SpscByteRing` (also named `CachedRecordBankedSpscByteRing`) keeps those two pointers
 in each endpoint. The writer updates its pointers when it opens a successor
 and the reader updates its own when it crosses a seal. Both types use the same
 frame format, bank sequence, release stores, and segment reuse protocol.
 
-The C++ benchmarks compare both address policies with Aeron C and Quill
-over small, mixed-size and 508-byte payloads. For tiny records, the
-segment-base comparison calibrated each reader against its own writer's
-instruction count. [Segment-base measurements](https://github.com/soro/bring/blob/2965b5064063703e2e312ee8b3b671676fc28750/docs/benchmarks/results/2026-11-20-spsc-byte-cached/README.md) · [Aeron and Quill comparison](https://github.com/soro/bring/blob/2965b5064063703e2e312ee8b3b671676fc28750/docs/benchmarks/results/2026-11-20-spsc-byte-external/README.md)
+In the C++ four-byte benchmark, the cached writer retired eight fewer
+instructions per record. With each reader padded to its own writer’s
+instruction count plus one, caching improved median paired throughput by
+3.9% on both CPU placements. The computed-address variant led with unpadded
+readers on that trace. Mixed and 508-byte payloads showed no consistent gain
+from caching. [Segment-base measurements](https://github.com/soro/bring/blob/2965b5064063703e2e312ee8b3b671676fc28750/docs/benchmarks/results/2026-11-20-spsc-byte-cached/README.md) · [Aeron and Quill comparison](https://github.com/soro/bring/blob/2965b5064063703e2e312ee8b3b671676fc28750/docs/benchmarks/results/2026-11-20-spsc-byte-external/README.md)
 
 Both address policies share coverage for empty records, exact-fit records,
 segment reuse and ordered delivery. [Correctness tests](../../../cpp/tests/buffers/spsc/test_spsc_byte_ring.cpp)
@@ -141,9 +145,9 @@ and defaults. The optional third argument is a `RecordBanking` type. Use
 
 ```rust
 use bring::{ReaderOf, WriterOf};
-use bring::buffers::spsc::{CachedRecordBankedSpscByteRing, RecordBanking};
+use bring::buffers::spsc::{RecordBanking, SpscByteRing};
 
-type Feed = CachedRecordBankedSpscByteRing<65536, 4, RecordBanking<4, 8>>;
+type Feed = SpscByteRing<65536, 4, RecordBanking<4, 8>>;
 let (mut writer, mut reader): (WriterOf<Feed>, ReaderOf<Feed>) = Feed::create();
 assert!(writer.try_write(b"tick"));
 assert!(reader.try_consume(|record| assert_eq!(record, b"tick")));
@@ -158,7 +162,7 @@ new record unpublished or the reader leaves the current record available.
 
 ## Mojo
 
-`RecordBankedSpscByteRing` computes segment addresses.
-`CachedRecordBankedSpscByteRing` retains the current addresses in each
-endpoint. Both expose scoped byte spans and use the same packed record format.
+Import `SpscByteRing` from `bring.buffers` for the cached default.
+`RecordBankedSpscByteRing` computes segment addresses. Both expose scoped
+byte spans and use the same packed record format.
 [Mojo usage](../../../mojo/README.md)

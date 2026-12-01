@@ -1,6 +1,8 @@
 mod support;
 
-use bring::buffers::spmc::{InlineHeaderSpmcByteRing, SizeWeightedSpmcByteRing};
+use bring::buffers::spmc::{
+    InlineHeaderSpmcByteRing, SizeWeightedSpmcByteRing, SpmcBroadcastByteRing,
+};
 use bring::{ReaderOf, WriterOf};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -220,7 +222,16 @@ macro_rules! broadcast_tests {
 }
 
 broadcast_tests!(size_weighted, SizeWeightedSpmcByteRing);
-broadcast_tests!(inline_header, InlineHeaderSpmcByteRing);
+broadcast_tests!(inline_header, SpmcBroadcastByteRing);
+
+#[test]
+fn default_broadcast_ring_uses_inline_headers() {
+    use std::any::TypeId;
+    assert_eq!(
+        TypeId::of::<SpmcBroadcastByteRing<4096, 4>>(),
+        TypeId::of::<InlineHeaderSpmcByteRing<4096, 4>>()
+    );
+}
 
 #[test]
 fn size_weighted_join_recovers_phase_from_acquired_prefix() {

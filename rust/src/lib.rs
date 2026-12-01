@@ -16,12 +16,14 @@
 //! # }
 //! ```
 //!
-//! Broadcast readers join at the committed tail. Subscribe before writing to
-//! receive the first record.
+//! For variable-length records, choose [`buffers::spsc::SpscByteRing`] for one
+//! reader or [`buffers::spmc::SpmcBroadcastByteRing`] for broadcast. Broadcast
+//! readers join at the committed tail. Subscribe before writing to receive the
+//! first record.
 //!
 //! ```
-//! use bring::buffers::spmc::InlineHeaderSpmcByteRing;
-//! let (mut writer, subscriptions) = InlineHeaderSpmcByteRing::<4096, 4>::create();
+//! use bring::buffers::spmc::SpmcBroadcastByteRing;
+//! let (mut writer, subscriptions) = SpmcBroadcastByteRing::<4096, 4>::create();
 //! let mut a = subscriptions.try_subscribe().unwrap();
 //! let mut b = subscriptions.try_subscribe().unwrap();
 //! assert!(writer.try_write_with(4, |out| out.copy_from_slice(b"tick")));

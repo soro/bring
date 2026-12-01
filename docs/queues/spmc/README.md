@@ -2,9 +2,10 @@
 
 `SpmcBroadcastQueue` is a bounded queue with one producer. Each subscriber
 receives every item published from its registration point until it leaves.
-Segment pins protect the payload while readers borrow it. Two publication
-cursors mark the end of the initialized prefix. New readers can join a running
-producer.
+Segment pins protect the payload while readers borrow it. The writer publishes
+the exact end of the initialized prefix on every commit. For blocks larger
+than one item, a second cursor marks the end of the last completed block.
+New readers can join a running producer.
 
 ## API and storage
 
@@ -54,11 +55,16 @@ bytes readable and stable throughout the call, with storage disjoint from the
 ring. Base subobjects and members declared `[[no_unique_address]]` are excluded,
 including when the span has one element.
 
-With `produce_batch`, the callback initializes the entire offered span. With
-`produce_up_to`, it initializes a prefix and returns its length. All subscribed
-readers see only that prefix. The writer returns zero and publishes nothing if
-the callback reports zero or more than the offered count. Both methods skip the
-callback when no space is available.
+With `produce_batch`, the callback initializes the entire offered span and
+returns `void`. With `produce_up_to`, it initializes a prefix and returns its
+length as an integral type other than `bool`. All subscribed readers see only
+that prefix. The writer publishes the prefix when its length is between one
+and the size of the offered span, inclusive. Any other count publishes nothing
+and returns zero. Both methods skip the callback when no space is available.
+
+`reader.consume_batch` lends a contiguous span of published items to a
+callback returning `void`. On return, the subscriber consumes the whole
+span. The method returns its length, or zero if the callback was skipped.
 
 Callbacks must be nonthrowing. Keep borrowed references, pointers, and spans
 within the callback. Wait for a callback or payload constructor to return before
@@ -174,17 +180,19 @@ cursor intervals.
 | Path | Shared control operations |
 | --- | --- |
 | Ordinary item write | One exact-cursor release store |
-| Publication boundary | One additional coarse-cursor release store |
+| Publication boundary | One additional coarse-cursor release store for blocks larger than one item |
 | Producer segment transition | One acquire count load, one closing RMW, one opening release store; also update protected `begin` |
 | Cached item read | None |
-| Reader publication refresh | Coarse acquire load; exact acquire load only on fallback |
+| Reader publication refresh | One exact acquire load for one-item blocks. With larger blocks, load the coarse cursor and fall back to exact if needed. |
 | Reader segment transition | One relaxed increment and one release decrement |
 | Registration/destruction | Cold registration count, pin changes, shared ownership; registration also scans admission words |
 
-The two cursors use 128 bytes at 64-byte alignment. Four segment records use
-256 bytes; the cold registration counter uses another 64. Thus control records
-total 448 bytes, independent of subscriber count, including the allocation pointer
-on the cold registration line. The shared-ownership control block is additional.
+At 64-byte alignment, C++ uses 64 bytes for publication with one-item blocks
+and 128 bytes with larger blocks. Four segment records use 256 bytes and the
+cold registration counter uses another 64. This gives 384 or 448 bytes of
+control records respectively, including the allocation pointer on the cold
+registration line. The total is independent of subscriber count.
+The shared-ownership control block is additional.
 Each endpoint caches its payload pointer and is 64 bytes in the tested release
 configuration. The payload
 allocation contains exactly `N*sizeof(T)` requested bytes; allocator overhead is
@@ -223,9 +231,16 @@ destruction while the producer advances. [Broadcast queue tests](../../../cpp/te
 and a clonable subscription handle. Call `try_subscribe` before publishing to
 receive the next item. A subscription attempt that races a transition can
 return `None`. Each reader has its own pin and can copy a value with `try_pop`
-or borrow it with `try_consume`. Dropping the reader releases its pin.
+or borrow it with `try_consume`. For example, `reader.try_consume(|item| item.id)`
+returns `Some(id)` if a record was visible and `None` if the reader saw no
+record. Existing callers that use a callback for its side effects can check
+`reader.try_consume(handle).is_some()` for the former success flag.
+Dropping the reader releases its pin.
 [Rust implementation](../../../rust/src/queues/spmc.rs)
 
+Use `writer.try_push_with(|| make_record())` to construct a value only when
+the queue has room. A blocked writer returns `false` without calling the
+factory. A panic in the factory leaves the item unpublished.
 Broadcast writers also accept a destination initializer with `try_emplace` and
 lend a contiguous part of the current segment with `produce_up_to`. Each
 successful batch publishes exactly the initialized prefix to subscribers.

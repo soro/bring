@@ -36,11 +36,37 @@ A successful write copies the complete record, including an empty record for
 an empty span. An oversized record or a full ring returns `false` before copying.
 
 Use `writer.try_write(size, fill)` to generate a record directly in the ring.
-A callback must be nonthrowing and keep its span within the call. A fill
-callback initializes the entire payload. Reentering, moving, or
+A callback must be nonthrowing and keep its span within the call. The fill
+callback initializes all `size` bytes and returns `void`. Reentering, moving, or
 destroying the active endpoint during the callback violates the borrow.
 An unsuccessful call returns `false` without invoking the callback. The caller
 chooses when to retry.
+
+### Retrying a byte write
+
+Check a dynamic payload length once before entering a retry loop. An oversized
+record can never fit, even if the reader drains the ring. This example lets
+the application cancel a send while the writer waits for space.
+
+```cpp
+#include <bring/buffers/spsc/record_banked_spsc_byte_ring.hpp>
+#include <cstddef>
+#include <span>
+#include <stop_token>
+#include <thread>
+
+using Feed = bring::RecordBankedSpscByteRing<65536, 4>;
+
+bool send(Feed::Writer& writer, std::span<const std::byte> payload,
+          std::stop_token stop) {
+    if (payload.size() > Feed::max_record_size) return false;
+    while (!writer.try_write(payload)) {
+        if (stop.stop_requested()) return false;
+        std::this_thread::yield();
+    }
+    return true;
+}
+```
 
 ## Where the reader looks
 

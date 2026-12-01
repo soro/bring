@@ -1,10 +1,14 @@
 # Rotating masked MPMC queue
 
-`RotatingMaskedMpmcQueue` is a bounded FIFO work queue for multiple producers
+`MpmcQueue` is a bounded FIFO work queue for multiple producers
 and multiple consumers. Each item goes to one consumer. The payload lives in
 one contiguous ring. Producers and consumers claim positions one item at a time,
 but they can learn which positions are safe to use several items at a time.
 This lets each endpoint do less polling of cache lines written by the other side.
+
+`MpmcQueue` rotates its ticket cursors automatically. The same type is
+available as `RotatingMaskedMpmcQueue`. To choose when to drain the queue
+and reset its cursors, use the [manual-reset queue](masked.md).
 
 ## The three parts of the queue
 
@@ -88,8 +92,9 @@ Rotation has to account for a thread paused on either side of its claim.
 - **Paused after a claim.** Suppose the epoch ends after ticket 7. One
   consumer holds ticket 6 in its callback while another finishes ticket 7.
   Both claim cursors now read 8. Starting over would let a producer overwrite
-  the first consumer's item. An endpoint attempting rotation uses a mutex
-  try-lock, checks that the read cursor reached the limit, then acquires the
+  the first consumer's item. An endpoint attempting rotation first tries to
+  acquire exclusive access to the rotation state. It returns on contention.
+  On success, it checks that the read cursor reached the limit, then acquires the
   completion bits for **every slot in the final lap**. Rotation can proceed
   once that includes ticket 6.
 - **Paused before a claim.** A thread may have loaded ticket 0 and stopped
@@ -100,21 +105,31 @@ Rotation has to account for a thread paused on either side of its claim.
   thread's CAS still targets its old cursor, which stays at the epoch limit
   as long as that endpoint is bound to it.
 
-With `N` producer and consumer endpoints in total, `N + 1` pairs guarantee
-at least one unbound pair. An idle endpoint can sit out many rotations. When
-it resumes and sees its old cursor exhausted, it adopts the active pair under
-the mutex and discards its cached range. The caller retries after rotation or
-rebinding. C++ reports `unavailable`, Rust reports `Contended`, and Mojo
-reports `CONTENDED`. Ordinary claims never take the rotation mutex. Rotation
-costs a final-lap scan and a clear of all mask rows.
+Each pair has a count of endpoints bound to it. At creation, all `N`
+endpoints are bound to pair zero. With `N + 1` pairs, at least one count
+must be zero. The caller that rotates selects a zero-count pair and moves
+its own binding to it before releasing the rotation state. Other endpoints
+keep their old bindings, even if they sit out several epochs. When one resumes
+and sees its cursor exhausted, it transfers its count from the old pair to
+the active pair and discards its cached range.
+
+The caller retries after rotation or rebinding. C++ reports `unavailable`, Rust reports `Contended`, and Mojo
+reports `CONTENDED`. C++ guards rotation with one acquire test-and-set on an
+atomic flag and clears it with release ordering. Mojo uses a compare-exchange,
+and Rust uses a mutex try-lock. Ordinary claims skip this work. Rotation costs
+a final-lap scan and a clear of all mask rows.
 
 ## Using it in C++23
 
+The rotating and manual-reset queues both require always-lock-free 64-bit
+atomics for their ticket cursors and completion masks. The headers check
+`std::atomic<std::uint64_t>::is_always_lock_free` at compile time.
+
 ```cpp
-#include <bring/queues/mpmc/rotating_masked_mpmc_queue.hpp>
+#include <bring/queues/mpmc/mpmc_queue.hpp>
 
 int main() {
-    using Queue = bring::RotatingMaskedMpmcQueue<int, 1024, 2, 2>;
+    using Queue = bring::MpmcQueue<int, 1024, 2, 2>;
     auto endpoints = Queue::create();
 
     if (endpoints.writers[0].try_emplace(42) != Queue::Result::success)
@@ -159,16 +174,18 @@ For 16,384 slots, 32 slots per block and two endpoints on each side, that is
 See the [rotating queue header](../../../cpp/include/bring/queues/mpmc/rotating_masked_mpmc_queue.hpp)
 for endpoints and rotation, the [shared storage header](../../../cpp/include/bring/queues/mpmc/detail/masked_mpmc_storage.hpp)
 for claims and masks, and the [queue tests](../../../cpp/tests/queues/mpmc/test_masked_mpmc_queue.cpp)
-for the held-callback and dormant-endpoint examples.
+for the held-callback and dormant-endpoint examples. The
+[rollover verification](masked.md#what-was-checked) describes the bounded model
+and how to run it.
 
 ## Rust
 
-`bring::queues::mpmc::Endpoints::<T, CAPACITY, WRITERS, READERS>::create()`
+`bring::queues::mpmc::MpmcQueue::<T, CAPACITY, WRITERS, READERS>::create()`
 returns the rotating queue’s fixed arrays of writer and reader handles.
-`RotatingMaskedMpmcQueue` names the same type. A fifth argument selects the
-block size and a sixth selects the epoch length in laps. Code using the
+`Endpoints` and `RotatingMaskedMpmcQueue` name the same type. A fifth argument
+selects the block size and a sixth selects the epoch length in laps. Code using the
 former seventh argument can omit `true`. For `false`, use
-`MaskedMpmcQueue<T, CAPACITY, WRITERS, READERS, BLOCK>` and reset explicitly.
+`ManualResetMpmcQueue<T, CAPACITY, WRITERS, READERS, BLOCK>` and reset explicitly.
 
 Each worker takes ownership of its handle. Construct the value before
 `try_push`, and process it after `try_pop` returns. A panic during either
@@ -180,6 +197,6 @@ in the error. This module requires 64-bit atomic operations.
 
 ## Mojo
 
-`RotatingMaskedMpmcQueue` creates one move-only endpoint for each configured
+`MpmcQueue` creates one move-only endpoint for each configured
 producer and consumer. Its factory and read callback must complete normally
 once the endpoint claims a ticket. [Mojo work-sharing API](../../../mojo/README.md#share-work-among-consumers)

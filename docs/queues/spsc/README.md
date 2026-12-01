@@ -5,11 +5,12 @@ single-producer, single-consumer endpoint API. Choose the publication scheme by 
 
 | Queue | Individual header | Shared publication metadata |
 | --- | --- | --- |
+| `bring::SpscQueue` (also `bring::TwoTierSpscQueue`) | [spsc_queue.hpp](../../../cpp/include/bring/queues/spsc/spsc_queue.hpp) | One line for the exact end, plus a completed-block line when the block has more than one item |
 | `bring::BankedSpscQueue` | [banked_spsc_queue.hpp](../../../cpp/include/bring/queues/spsc/banked_spsc_queue.hpp) | One cache line per bank, up to eight banks |
-| `bring::TwoTierSpscQueue` | [two_tier_spsc_queue.hpp](../../../cpp/include/bring/queues/spsc/two_tier_spsc_queue.hpp) | Two cache lines, one for the exact end and one for the completed-block end |
 
-`bring::SpscQueue` is an alias for the banked type.
-Both queues use a separate cache line for reader reclamation.
+Both queues use a separate cache line for reader reclamation. Earlier C++ and
+Rust versions selected banked publication for `SpscQueue`. Use
+`BankedSpscQueue` explicitly to keep that policy.
 
 ## API and ownership
 
@@ -46,11 +47,11 @@ endpoint can exhaust available data/space and keep returning false.
 | `writer.try_emplace(args...)` | Constructs one item; false when cached/reloaded capacity is exhausted. Requires a nonthrowing constructor. |
 | `writer.try_write(value)` | Copy-constructs one item in its slot. Returns false when full. |
 | `writer.write_batch(span<const T>)` | Copies an accepted prefix with `memcpy` and returns its length. |
-| `writer.produce_batch(max_count, callback)` | Gives a writable span to a nonthrowing callback, then publishes it. The callback initializes every element. |
-| `writer.produce_up_to(max_count, callback)` | Offers a contiguous span. The callback initializes a prefix and returns its length. The writer publishes that prefix and returns the count. |
+| `writer.produce_batch(max_count, callback)` | Gives a writable span to a nonthrowing callback that initializes every element and returns `void`. The writer publishes the entire span and returns its length. |
+| `writer.produce_up_to(max_count, callback)` | Offers a contiguous span. The callback initializes a prefix and returns its length as an integral type other than `bool`. The writer publishes that prefix and returns the count. |
 | `reader.try_read(value)` | Assigns one live item to an existing object; false when empty. Requires trivial, nonthrowing copy assignment. |
 | `reader.try_consume(callback)` | Borrows one const item for a nonthrowing callback. |
-| `reader.consume_batch(max_count, callback)` | Borrows a contiguous const span; returns its length. |
+| `reader.consume_batch(max_count, callback)` | Lends a contiguous const span to a nonthrowing callback returning `void`, then consumes the whole span and returns its length. |
 | `reader.release()` | Publishes a completed reclamation segment without requesting another item. |
 
 Each batch is bounded by available capacity/acquired data, the requested size,
@@ -202,9 +203,13 @@ guarantee of optimal throughput for every workload.
 
 ## Two-tier publication
 
-The writer release-stores the exact end on every commit. If the commit completes
-one or more blocks, it also release-stores the end of the last completed block
-on a separate line. For example, with `publication_block = 8`, a batch moving
+The writer release-stores the exact end on every commit. With a publication block
+of one, every slot is a block boundary and the reader refills directly from that
+cursor. This is the default geometry for capacities two and four.
+
+With larger blocks, a commit that completes one or more blocks also release-stores
+the last completed boundary on a separate line. For example, with
+`publication_block = 8`, a batch moving
 the writer from 6 to 19 publishes an exact end of 19 and a completed end of 16.
 
 When the reader exhausts its cached range it first acquire-loads the completed
@@ -213,7 +218,8 @@ end using its cached publication. Otherwise it acquire-loads the exact end,
 which makes the final partial block readable even when the writer stops.
 Increasing the stride reduces writes to the completed cursor but can increase
 how often a nearby reader falls back to the exact cursor. Publication metadata
-occupies 128 bytes with 64-byte cache lines at any stride.
+in C++ occupies 64 bytes at stride one and 128 bytes at larger strides when
+configured for 64-byte cache lines.
 
 ## Assembly and probes
 
@@ -241,10 +247,12 @@ the remaining obligations for the C++ implementation.
 ## Rust
 
 The Rust module `bring::queues::spsc` exposes the same two publication schemes.
-`SpscQueue<T, N>` selects the banked scheme. Use `try_push` and `try_pop` for
+`SpscQueue<T, N>` selects the two-tier scheme. Use `try_push` and `try_pop` for
 single values, or `try_consume` to borrow a value in place. A failed push
 returns its input. The banked Rust type reserves eight cache lines even for
-small geometries where fewer banks are active. The two-tier type reserves two.
+small geometries where fewer banks are active. The Rust two-tier type reserves
+two lines at every geometry. With a one-item block, all publications and
+refills use the exact cursor.
 [Rust implementation](../../../rust/src/queues/spsc.rs)
 
 `writer.try_emplace(init)` invokes an initializer at the final slot address.
@@ -258,10 +266,16 @@ whole batch unpublished. [Batch API](../../../rust/src/queues/write_batch.rs)
 
 ## Mojo
 
-The Mojo factories `BankedSpscQueue` and `TwoTierSpscQueue` share their
-placement, partial-batch and borrow APIs. Both use wrapping unsigned cursors.
+The Mojo factory `SpscQueue` selects `TwoTierSpscQueue`. It shares its
+placement, partial-batch and borrow APIs with `BankedSpscQueue`. Both use
+wrapping unsigned cursors.
 `reader.consume_batch(maximum, callback)` lends one contiguous published prefix
 as an immutable span and returns its length. The borrow can cross reclamation
 segments and ends at or before physical wrap. After the callback, one release
 store returns all segments completed by the batch. The factory selects the
 publication policy at compile time. [Mojo usage](../../../mojo/README.md)
+
+## OxCaml
+
+`Bring.Spsc_queue` uses two-tier publication for both ordinary values and
+generated inline-record adapters. [OxCaml usage](../../../oxcaml/README.md)

@@ -3,24 +3,26 @@
 For a worked example of claiming, publishing, and reusing a slot across
 epochs, see the [rotating MPMC queue README](README.md).
 
-`MaskedMpmcQueue<T, Capacity, Producers, Consumers, BlockSize>` gives each item
-to one consumer. `RotatingMaskedMpmcQueue` provides the same scalar operations
-with automatic ticket rollover. Registration happens at creation. Each move-only
+`ManualResetMpmcQueue<T, Capacity, Producers, Consumers, BlockSize>` gives each
+item to one consumer and lets the caller schedule ticket resets. Its original
+name, `MaskedMpmcQueue`, selects the same type. The default `MpmcQueue`
+provides the same scalar operations with automatic ticket rollover.
+Registration happens at creation. Each move-only
 endpoint is used by one thread at a time and keeps its own progress across calls.
 Hand it to another thread with external synchronization while idle. A moved-from
 endpoint may be reassigned or destroyed.
 
 ```cpp
-#include <bring/queues/mpmc/masked_mpmc_queue.hpp>
+#include <bring/queues/mpmc/manual_reset_mpmc_queue.hpp>
 
-using Queue = bring::MaskedMpmcQueue<int, 16384, 2, 2, 32>;
+using Queue = bring::ManualResetMpmcQueue<int, 16384, 2, 2, 32>;
 auto endpoints = Queue::create();
 auto sent = endpoints.writers[0].try_emplace(42);
 int value;
 auto received = endpoints.readers[1].try_read(value);
 ```
 
-The original C++ queue returns `Result::success`, `unavailable`, or `exhausted`.
+The manual-reset C++ queue returns `Result::success`, `unavailable`, or `exhausted`.
 The rotating queue returns `success` or `unavailable`. A call that switches its
 endpoint to a fresh pair returns `unavailable`, and the caller can retry.
 An unavailable attempt may have lost a ticket race, encountered a writer that
@@ -81,12 +83,13 @@ cannot eliminate same-side ticket contention or transfers of the payload lines.
   cannot win its CAS.
 
 Capacity and block size are powers of two. A block contains up to 32 slots.
+Both C++ queues require always-lock-free `std::atomic<std::uint64_t>`.
 The low `BlockSize` bits of each 64-bit atomic hold a mask and the remaining bits
 hold a zero-based lap tag. An initially zero mask grants no slots. Each row
 places consecutive blocks of the same lap together. Each endpoint costs
 16 bytes of row storage per physical block,
 plus alignment. At 16,384 slots, 32 per block and two endpoints on each side,
-the rows occupy 32 KiB beside the payload. The original queue also holds two
+the rows occupy 32 KiB beside the payload. The manual-reset queue also holds two
 claim cursors and the endpoints' private state.
 
 The payload must be trivially destructible. Construction and consumer callbacks
@@ -98,7 +101,7 @@ zero fill.
 
 ## Quiescent maintenance
 
-The original queue's `ticket_limit` is the number of successful operations
+The manual-reset queue's `ticket_limit` is the number of successful operations
 **per side between resets**. At the geometry above it is 70,368,744,161,280
 items, about 8.1 days at 100 million items/s. A 32-slot ring with a 32-slot
 block reaches its limit in about 23 minutes at the same rate.
@@ -115,51 +118,63 @@ returned.
 
 ## Automatic cursor rotation
 
-Include `<bring/queues/mpmc/rotating_masked_mpmc_queue.hpp>` and use
-`RotatingMaskedMpmcQueue<T, Capacity, Producers, Consumers, BlockSize, EpochLaps>`.
+Include `<bring/queues/mpmc/mpmc_queue.hpp>` and use
+`MpmcQueue<T, Capacity, Producers, Consumers, BlockSize, EpochLaps>`.
 The optional `EpochLaps` defaults to zero, selecting the full ticket interval.
 A positive value chooses that many complete laps. `epoch_ticket_limit` is the
 resulting number of items. Two laps at capacity 16,384 force a handoff every
 32,768 items.
 
 Each endpoint holds a pointer to its current pair of claim cursors. At an epoch
-boundary a caller attempts to take the rotation mutex. Consumers can finish
+boundary a caller tries once to set the rotation flag. If another endpoint
+holds it, the call returns `unavailable`. Consumers can finish
 the old epoch while new writes retry. Before starting a new epoch the caller
 acquires the consumer completion bits for **every slot** in the final lap. This
 includes earlier consumers that claimed a ticket and paused inside their callbacks.
 It then zeroes an unbound cursor pair and atomically clears the shared mask rows.
-Unlocking publishes this reset to endpoints that acquire the mutex to adopt the
-new pair. Each adopting endpoint drops its old private permissions.
+Clearing the flag with release ordering publishes this reset to endpoints
+that acquire it to adopt the new pair. Each adopting endpoint drops its old
+private permissions.
 
 A producer or consumer paused before its claim CAS still targets its own old,
 saturated cursor. That pair cannot be recycled while the endpoint holds its
 binding. With `N = Producers + Consumers`, `N + 1` pairs guarantee a free pair.
-The table of binding counts and the mutex are touched on the maintenance path.
+Only rotation and rebinding access the binding counts and flag after construction.
 At 2P/2C the extra four cursor pairs occupy 512 bytes plus bookkeeping. The
 payload and mask arrays are shared across all epochs. A dormant endpoint can
 resume several epochs later and join the active pair directly.
 
 ## What was checked
 
-The [Python state-space explorer](../../../cpp/tests/models/masked_mpmc_rollover.py)
-uses breadth-first search under sequential consistency. It models two producers,
-two consumers, a two-slot ring, pre-CAS pauses, callback completion and six
-rollovers. It treats a peer-mask scan and a serialized rollover as individual
-steps. It explored 268,734 states and 872,303 transitions. A negative control
-that blindly alternates two cursor pairs admits a stale claim on an unpublished
-ticket. Run `python3 cpp/tests/models/masked_mpmc_rollover.py` to reproduce.
-The [C++ tests](../../../cpp/tests/queues/mpmc/test_masked_mpmc_queue.cpp) exercise the real
-atomics, delayed constructors and readers, handoff, maintenance and delivery.
-The model abstracts the C++ weak-memory orders.
+The [state-space explorer](../../../cpp/tests/models/masked_mpmc_rollover.py)
+models two producers, two consumers and a two-slot ring under sequential
+consistency. An endpoint can pause between checking a mask and claiming its
+ticket, or between claiming a ticket and completing it. Rotation chooses a
+pair from the stored binding counts and transfers the caller's binding in one
+step, as the C++ implementation does under the rotation flag. In every
+reachable state the explorer independently counts the endpoints bound to each
+pair and checks that the stored counts agree.
+
+Across six rollovers the search visited 260,000 states and 845,448 transitions.
+Two deliberately incorrect cases demonstrate what the checks catch. Blindly
+alternating two pairs lets a paused reader claim an unpublished ticket. Skipping
+a binding transfer leaves the total count correct but assigns it to the wrong
+pair. Run `python3 cpp/tests/models/masked_mpmc_rollover.py` from the repository
+root to reproduce both cases and the full search.
+
+The model treats a peer-mask scan as one observation and abstracts the C++
+memory orders. The [native C++ tests](../../../cpp/tests/queues/mpmc/test_masked_mpmc_queue.cpp)
+exercise the implementation with delayed constructors and reader callbacks,
+readers parked on different pairs across rotations, and concurrent delivery.
 
 ## Rust
 
-In Rust, select `MaskedMpmcQueue` to schedule maintenance explicitly.
-The generic `Endpoints` name selects automatic rotation. Both accept a
-value built before `try_push` and return a value from `try_pop`. User code
+In Rust, select `ManualResetMpmcQueue` to schedule maintenance explicitly.
+`MpmcQueue` and its alias `Endpoints` select automatic rotation. Both policies
+accept a value built before `try_push` and return a value from `try_pop`. User code
 can unwind on either side of those calls without abandoning a claimed ticket.
 
-`MaskedMpmcQueue` reports ticket exhaustion through
+`ManualResetMpmcQueue` reports ticket exhaustion through
 `TryPushError::Exhausted(value)` and `TryPopError::Exhausted`. Drain the queue
 and bring its endpoints back together to call `try_reset_quiescent(&mut self)`.
 It verifies that the bundle holds all the endpoints of the same queue and
@@ -168,6 +183,6 @@ that the queue is empty before it clears completion masks and cached ranges.
 
 ## Mojo
 
-`MaskedMpmcQueue` supports an explicit quiescent reset after all endpoints
+`ManualResetMpmcQueue` supports an explicit quiescent reset after all endpoints
 have been returned to their owner. The rotating variant uses the same scalar
 operations. [Mojo work-sharing API](../../../mojo/README.md#share-work-among-consumers)

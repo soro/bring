@@ -14,7 +14,7 @@ Inline led every four-byte workload and every unpadded mixed-size workload in
 the six-policy comparison on a Ryzen 7 6800H. Size-weighted banking led every
 508-byte and mixed-size workload with readers padded to their own writer's
 instruction count plus one. These measurements used one, two and four
-subscribers. [Measurements and client workloads](https://github.com/soro/bring/blob/2965b5064063703e2e312ee8b3b671676fc28750/docs/benchmarks/results/2026-11-21-spmc-byte-publication/README.md)
+subscribers. [Measurements and client workloads](https://github.com/soro/bring-benchmarks/blob/ed98dd276fe27187412f5227cd4374e2739be775/docs/results/2026-11-21-spmc-byte-publication/README.md)
 
 ## API and ownership
 
@@ -52,14 +52,16 @@ To publish an existing record, pass a `std::span<const std::byte>` to
 `writer.try_write`. Keep its bytes readable and stable through the call and
 disjoint from the destination payload. The writer copies the record once
 for all subscribers. An empty span publishes an empty record. A full ring or
-oversized record returns `false` before copying.
+oversized record returns `false` before copying. For a dynamic payload, check
+its length against `Ring::max_record_size` once before retrying. The same retry
+loop works for both broadcast writers. [Byte-writer example](../spsc/README.md#retrying-a-byte-write)
 
 The writer and each reader are move-only. An endpoint belongs to one thread at
-a time. Fill every payload byte and keep the borrow within the nonthrowing
-callback. Operations on the same endpoint, including moving or resetting it,
-must wait until its callback returns. An oversized write or a blocked segment
-transition returns false before calling the fill function. The caller controls
-retries.
+a time. The nonthrowing fill callback initializes all `size` bytes and returns
+`void`. Keep the borrow within the callback. Operations on the same endpoint,
+including moving or resetting it, must wait until its callback returns.
+An oversized write or a blocked segment transition returns false before
+calling the fill function. The caller controls retries.
 
 Copies of the subscription handle may register readers concurrently. A
 successful subscriber starts at a committed frame boundary observed during its

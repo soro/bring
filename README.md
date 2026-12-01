@@ -1,139 +1,116 @@
-# bring
+# Bring
 
 Bring provides bounded queues for fixed-size values and ring buffers for
-variable-length records in C++23, Rust and Mojo. Choose a structure by who
-writes each item and who needs to receive it.
+variable-length records. The queues track which ranges of the ring are ready
+to read or safe to reuse. An endpoint that knows its range can work through
+several items before it needs to poll a cache line another core is updating.
 
-| Use case | Fixed-size queues | Variable-length byte buffers |
+## Choose a queue or buffer
+
+| Who needs each item? | Fixed-size values | Variable-length records |
 | --- | --- | --- |
-| One writer, one reader (SPSC) | [`BankedSpscQueue` and `TwoTierSpscQueue`](docs/queues/spsc/README.md) | [`RecordBankedSpscByteRing` and `CachedRecordBankedSpscByteRing`](docs/buffers/spsc/README.md) |
-| One writer, each subscriber receives every item after joining (SPMC broadcast) | [`SpmcBroadcastQueue`](docs/queues/spmc/README.md) | [`SizeWeightedSpmcByteRing` and `InlineHeaderSpmcByteRing`](docs/buffers/spmc/README.md) |
-| Multiple writers and readers, one reader per item (MPMC work sharing) | [`RotatingMaskedMpmcQueue` (automatic rollover)](docs/queues/mpmc/README.md) or [`MaskedMpmcQueue` (caller-scheduled reset)](docs/queues/mpmc/masked.md) | — |
+| One writer sends to one reader (SPSC) | [`SpscQueue` or `BankedSpscQueue`](docs/queues/spsc/README.md) | [`RecordBankedSpscByteRing` or `CachedRecordBankedSpscByteRing`](docs/buffers/spsc/README.md) |
+| One writer sends to every current subscriber (SPMC broadcast) | [`SpmcBroadcastQueue`](docs/queues/spmc/README.md) | [`SizeWeightedSpmcByteRing` or `InlineHeaderSpmcByteRing`](docs/buffers/spmc/README.md) |
+| Multiple writers share work among readers, one reader per item (MPMC) | [`MpmcQueue`](docs/queues/mpmc/README.md) | — |
 
-The SPSC queues reduce traffic on shared cache lines. A reader loads the
-writer's published position, then consumes items up to that position using
-its own cursor. The banked queue rotates publication across cache lines.
-The two-tier queue has a separate cursor for completed blocks, which a reader
-checks first. Both publish each successful scalar write before returning,
-even if the writer stops halfway through a block. MPMC readers can also
-discover a range of ready items at once, then claim individual tickets.
+C++23, Rust and Mojo provide all three delivery models. The experimental
+OxCaml package provides typed SPSC and broadcast queues.
 
-The byte rings let the writer fill a record in place and readers borrow its
-payload. In broadcast mode, a subscriber can hold up the writer when the
-writer needs to reuse a segment that the subscriber still holds.
+## Use Bring in an application
 
-## API reference
+Each language directory is a standalone package. Its README covers installation,
+examples and the API reference.
 
-| Language | Where to start |
+| Language guide | How to depend on Bring |
 | --- | --- |
-| C++23 | [C++ reference and Doxygen build instructions](cpp/README.md). Generate HTML for the public types and their endpoint methods. |
-| Rust | [Rust API reference](rust/README.md#api-reference). Run `cargo doc -p bring-queues --no-deps --open` from the repository root. |
-| Mojo | [Mojo API reference and examples](mojo/README.md#api-reference). The guide covers the endpoint methods and explains how to generate the compiler's JSON reference. |
-| OxCaml (experimental) | [Two-tier SPSC and SPMC broadcast queues](oxcaml/README.md) for ordinary values and [inline unboxed records](oxcaml/README.md#inline-records). |
+| [C++23](cpp/README.md) | Vendor the header-only `cpp/` directory or install its CMake package. With an installation, use `find_package(bring CONFIG REQUIRED)` and link `bring::bring`. [Buck2 integration](cpp/README.md#buck2) |
+| [Rust](rust/README.md) | In `Cargo.toml`, add `bring-queues = { path = "vendor/bring/rust" }` under `[dependencies]`, or use a pinned Git revision. The crate name in Rust code is `bring`. |
+| [Mojo](mojo/README.md) | Add the checkout’s `mojo/` directory to the import path with `-I`, or install `bring` from a locally built Conda channel. Import queues with `from bring.queues import SpscQueue`. |
+| [OxCaml](oxcaml/README.md) | From the checkout, run `opam pin add bring . --subpath oxcaml` in an OxCaml switch and add `(libraries bring)` to your Dune target. |
 
-The design guides in the table above explain the algorithms shared by the
-three languages. The [SPSC proofs](proofs/README.md) model banked publication
-and segment reclamation under release/acquire memory ordering.
-
-## C++
-
-```sh
-cmake --preset clang-mold-debug
-cmake --build --preset clang-mold-debug --parallel
-ctest --preset clang-mold-debug
-```
-
-Use `clang-mold-release` for optimized builds. A regular CMake configuration also
-works, including `cmake -S cpp -B build/cpp` for C++ alone. Consumers can use the
-`bring::bring` target or installed CMake package. All headers require C++23.
-Use the same `NDEBUG` setting across translation units that include Bring headers.
-Standalone builds enable Bring's tests by default. A parent using CTest and
-`add_subdirectory` can opt in with `BRING_BUILD_TESTS=ON`.
-`BUILD_TESTING=OFF` disables the tests in either configuration.
-
-Keep each endpoint on one thread at a time and synchronize any handoff. Keep
-references, pointers, and spans borrowed from the queue within their callbacks.
-Wait for a callback or payload constructor to return before operating on,
-moving, resetting, or destroying its endpoint.
+For example, a C++ SPSC queue with room for 1,024 integers returns a writer
+and a reader. In a threaded application, give each endpoint to its worker.
 
 ```cpp
-#include <bring/queues/spsc/spsc_queue.hpp>
+#include <bring/spsc_queue.hpp>
 
-auto [writer, reader] = bring::BankedSpscQueue<int, 1024>::create();
-if (writer.try_write(42)) {
+int main() {
+    auto [writer, reader] = bring::SpscQueue<int, 1024>::create();
+    if (!writer.try_write(42)) return 1;
+
     int value;
-    if (reader.try_read(value)) {
-        // use value
-    }
+    if (!reader.try_read(value)) return 1;
+    return value == 42 ? 0 : 1;
 }
 ```
 
-## Rust
+The caller chooses when to retry an operation that cannot make progress. Byte
+rings also have a maximum record size because each record must fit in one
+segment. Check that limit before retrying a failed write. A byte-ring writer
+can fill the record directly in its final storage, and a reader can borrow
+those bytes for the duration of its callback.
 
-Use `bring-queues` in Cargo dependencies and `bring` in Rust code.
+## How publication and reclamation work
 
-```rust
-use bring::queues::spsc::SpscQueue;
+A ring uses the same storage on every lap. **Publication** tells readers which
+items are ready. **Reclamation** tells writers which slots can be overwritten.
+Tracking these separately lets the two sides share progress at different rates.
 
-let (mut writer, mut reader) = SpscQueue::<u64, 1024>::create();
-assert_eq!(writer.try_push(42), Ok(()));
-assert_eq!(reader.try_pop(), Some(42));
-```
+**One writer, one reader.** `SpscQueue` publishes the exact end after each
+successful write. With multi-item publication blocks, it also updates a second
+cursor on a separate cache line whenever it completes a block. A reader checks
+that less frequently written line first. If it finds a completed block of eight
+unread items, it can consume all eight without sampling publication again. If
+the block cursor shows no new items, the reader checks the exact cursor. Even
+a writer that stops mid-block has published its last item. The reader returns
+space a segment at a time, saving a shared store on each intervening read.
+`BankedSpscQueue` rotates publication among up to eight cache lines, so a
+reader behind the writer can poll a different line. [SPSC design](docs/queues/spsc/README.md)
 
-The typed queues accept `Copy` values. A broadcast queue also requires
-`Send + Sync` because several readers can borrow the same value. Move an
-endpoint to its worker. Typed SPSC and broadcast readers can borrow an item
-with `try_consume`. Byte writers can fill an initialized slice with
-`try_write_with`. Rust MPMC writers accept an already constructed value with
-`try_push`, and readers take ownership of their copy with `try_pop`. Constructing
-the value before claiming a ticket allows the caller to unwind without leaving
-a hole in the queue. The MPMC module requires target support for 64-bit atomics.
+**One writer, many subscribers.** `SpmcBroadcastQueue` uses the same two-tier
+publication scheme. Each subscriber joins at the committed tail and pins the
+segment it is reading. The writer checks the segment’s pin count when it needs
+to reuse that storage. This avoids scanning a list of readers, and it means a
+slow subscriber can hold up the writer. [Broadcast design](docs/queues/spmc/README.md)
 
-The `SpscQueue` alias selects banked publication. Use `TwoTierSpscQueue` for
-separate exact and completed-block publication cursors.
+**Multiple writers and readers.** Each producer claims a ticket and sets a bit
+after filling its slot. A reader can discover a consecutive range of ready
+tickets from those bits, then claim one ticket per item. If ticket 12 is
+still being filled, a consumer trying to claim it gets an unavailable result
+even if ticket 13 is ready. This preserves FIFO claim order across producers.
+Readers set completion bits of their own so producers know when slots are
+reusable. Before the ticket counters run out, `MpmcQueue` switches to a fresh
+pair of cursors. A thread paused on the old pair cannot accidentally claim a
+ticket in the new one. `ManualResetMpmcQueue` lets the application drain the
+queue and schedule the reset itself. [MPMC design](docs/queues/mpmc/README.md) · [Manual reset](docs/queues/mpmc/masked.md)
 
-```sh
-cargo test --workspace
-cargo test -p bring-queues --features loom
-```
+**Variable-length records.** The SPSC byte rings select a publication bank by
+record number and store the ending byte offset there. A reader can walk the
+records up to that offset after one publication load. The cached SPSC variant
+keeps the current segment’s base address in each endpoint. For broadcast,
+the size-weighted ring changes banks more often for large records. The inline-header ring
+publishes each record through its own header, so the reader finds both
+readiness and length where it is about to read the payload.
+[SPSC byte rings](docs/buffers/spsc/README.md) · [Broadcast byte rings](docs/buffers/spmc/README.md)
 
-The `loom` feature switches typed SPSC and SPMC to model-only synchronization.
-A dependency can enable it for an application through Cargo feature unification.
-Use it in a separate test invocation. [Running the Loom tests](rust/README.md#loom-model-tests)
+## Benchmarks and verification
 
-## Mojo
+The separate benchmark repository contains comparison workloads, instruction
+probes and recorded results. Compare runs with the same payload size and
+reader work. A reader that catches the writer can spend much of its time
+polling the cache line the writer is updating. [Benchmark repository](https://github.com/soro/bring-benchmarks) · [Comparison results](https://github.com/soro/bring-benchmarks/blob/main/docs/results/README.md)
 
-Use Mojo 1.2.0 and add `mojo/` to the import path. Move a writer or reader to
-its worker, copy a subscription handle to admit broadcast readers, or distribute
-a fixed set of MPMC endpoints. Typed queues lend the slot through
-`try_fill_slot` and `try_consume_ref`. Typed writers also accept a
-value-returning factory. Byte writers lend the final payload to a fill callback.
-[Mojo examples](mojo/README.md)
+The banked SPSC proof models publication and segment reclamation under
+release/acquire ordering. It establishes safe slot reuse and shows that the
+items copied by the modeled reader form a FIFO prefix of the writer’s input.
+Rust Loom tests also explore concurrent executions of the typed SPSC and
+broadcast queues. [Proofs and scope](proofs/README.md) · [Loom tests](rust/README.md#loom-model-tests)
 
-## Benchmarks
-
-The independent `bring-bench` project contains the workloads, external
-adapters, instruction-count probes and published measurements for C++ and Rust.
-Its `deps/bring` submodule pins the library revision. [Benchmark repository](https://github.com/soro/bring-benchmarks)
-
-For example, in the broadcast byte-ring comparison, inline headers led on
-tiny records. Size-weighted banking led on 508-byte and mixed-size records
-when reader work was padded to the writer's successful instruction count plus
-one. [Workloads, padding and results](https://github.com/soro/bring/blob/2965b5064063703e2e312ee8b3b671676fc28750/docs/benchmarks/results/2026-11-21-spmc-byte-publication/README.md)
-
-## Buck2
-
-The optional Buck2 build covers C++ headers and smoke tests, plus the Rust library
-and its ordinary integration tests. It uses the bundled prelude and the local
-Clang/mold toolchain.
-
-```sh
-buck2 build //:bring //:rust-bring //cpp:header_smoke
-buck2 run //:header_smoke
-buck2 test //:rust-tests
-```
+A bounded model checks MPMC cursor rotation, including whether a paused
+endpoint can claim a ticket after its original epoch ends.
+[MPMC rollover checks](docs/queues/mpmc/masked.md#what-was-checked)
 
 ## License
 
-You may use the original Bring code, documentation, tests and proofs under
+Bring’s original code, documentation, tests and proofs are available under
 either the MIT License or the Apache License, Version 2.0. [License terms](LICENSE)
